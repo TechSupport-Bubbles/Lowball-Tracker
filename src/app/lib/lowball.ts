@@ -54,6 +54,7 @@ export interface Player {
     worstScore: number | null;
     latestScore: number | null;
     dailyWins: number;
+    currentWinStreak: number;
     secondPlaces: number;
     zeroPointDays: number;
     seasonPoints: number;
@@ -167,6 +168,16 @@ export interface Player {
           else zeroPointDays++;
         }
       }
+
+      let currentWinStreak = 0;
+      for (let i = playedSessions.length - 1; i >= 0; i--) {
+        const res = sessionPoints[playedSessions[i].sessionKey]?.[player.id];
+        if (res && res.place === 1) {
+            currentWinStreak++;
+        } else {
+            break;
+        }
+        }
   
       const totalLowballs = lowballs.reduce((a, b) => a + b, 0);
       const bestDayLowballs = lowballs.length > 0 ? Math.max(...lowballs) : 0;
@@ -210,6 +221,7 @@ export interface Player {
         worstScore,
         latestScore,
         dailyWins,
+        currentWinStreak,
         secondPlaces,
         zeroPointDays,
         seasonPoints,

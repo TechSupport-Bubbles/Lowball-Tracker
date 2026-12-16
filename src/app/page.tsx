@@ -5,6 +5,7 @@ import { supabase } from './lib/supabase';
 import {
   buildAnalytics,
   formatDateUK,
+  getLeagueForScore,
   LEAGUE_TIERS,
   Player,
   ScoreEntry,
@@ -20,7 +21,7 @@ import {
   ResponsiveContainer,
   ReferenceLine,
 } from 'recharts';
-import { Trophy, PlusCircle, TrendingDown, User, Calendar, ShieldCheck, X } from 'lucide-react';
+import { Trophy, PlusCircle, TrendingDown, User, Calendar, ShieldCheck, X, Copy, Check } from 'lucide-react';
 
 export default function LowballDashboard() {
   const [players, setPlayers] = useState<Player[]>([]);
@@ -37,6 +38,8 @@ export default function LowballDashboard() {
   const [formScores, setFormScores] = useState<Record<string, { score: string; lowballs: string }>>({});
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
+  const [hiddenPlayers, setHiddenPlayers] = useState<Record<string, boolean>>({});
+  const [copiedRecap, setCopiedRecap] = useState(false);
 
   async function fetchData() {
     setLoading(true);
@@ -80,6 +83,47 @@ export default function LowballDashboard() {
       bestFit: trendArr[i] ?? null,
     }));
   }, [analytics, activeProfile]);
+
+  function togglePlayerLine(playerName: string) {
+    setHiddenPlayers((prev) => ({ ...prev, [playerName]: !prev[playerName] }));
+  }
+
+  async function handleCopyRecap() {
+    const latest = analytics.sessions[analytics.sessions.length - 1];
+    if (!latest) return;
+
+    const participants = players
+      .filter((p) => latest.scoresByPlayer[p.id] !== undefined)
+      .map((p) => ({
+        name: p.name,
+        ...latest.scoresByPlayer[p.id],
+      }))
+      .sort((a, b) => a.score - b.score);
+
+    const medals = ['🥇', '🥈', '🥉', '4️⃣'];
+    const dateHeading = `${formatDateUK(latest.played_date)}${latest.game_label ? ` (${latest.game_label})` : ''}`;
+
+    const lines = [
+      `🏆 *LOWBALL RECAP — ${dateHeading}*`,
+      '',
+      ...participants.map((p, i) => {
+        const tier = getLeagueForScore(p.score).name;
+        const lbText = p.lowballs > 0 ? ` • ${p.lowballs} LB` : '';
+        return `${medals[i] || '•'} *${p.name}*: ${p.score} (${tier}${lbText})`;
+      }),
+      '',
+      `📊 *Group Avg:* ${latest.groupAvg !== null ? latest.groupAvg.toFixed(1) : '-'}`,
+      '',
+      `📋 *Season Standings (3-1-0):*`,
+      ...analytics.sortedBySeason.map(
+        (st) => `${st.seasonRank}. ${st.player.name} — *${st.seasonPoints} pts* (${st.dailyWins}-${st.secondPlaces}-${st.zeroPointDays})`
+      ),
+    ];
+
+    await navigator.clipboard.writeText(lines.join('\n'));
+    setCopiedRecap(true);
+    setTimeout(() => setCopiedRecap(false), 2500);
+  }
 
   async function handleSaveScores(e: React.FormEvent) {
     e.preventDefault();
@@ -144,6 +188,15 @@ export default function LowballDashboard() {
           </div>
 
           <div className="flex items-center gap-2">
+            {analytics.sessions.length > 0 && (
+              <button
+                onClick={handleCopyRecap}
+                className="bg-slate-700 hover:bg-slate-600 text-white text-sm font-semibold px-3.5 py-2 rounded-lg flex items-center gap-2 border border-slate-600 transition cursor-pointer"
+              >
+                {copiedRecap ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
+                {copiedRecap ? 'Copied!' : 'WhatsApp Recap'}
+              </button>
+            )}
             <button
               onClick={() => setShowAddModal(true)}
               className="bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold px-4 py-2 rounded-lg flex items-center gap-2 shadow transition cursor-pointer"
@@ -220,16 +273,40 @@ export default function LowballDashboard() {
                           }`}
                         >
                           <td className="px-3 py-3 text-center font-bold">{st.overallRank}</td>
-                          <td className="px-3 py-3 font-bold flex items-center gap-2">
-                            <span
-                              className="w-3 h-3 rounded-full inline-block shrink-0"
-                              style={{ backgroundColor: st.player.color_hex }}
-                            />
-                            {st.player.name}
+                          <td className="px-3 py-3 font-bold">
+                            <div className="flex items-center gap-2">
+                              <span
+                                className="w-3 h-3 rounded-full inline-block shrink-0"
+                                style={{ backgroundColor: st.player.color_hex }}
+                              />
+                              <span>{st.player.name}</span>
+                              {st.currentWinStreak >= 2 && (
+                                <span
+                                  title={`${st.currentWinStreak} consecutive wins`}
+                                  className="text-[11px] bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded-full font-extrabold"
+                                >
+                                  🔥 {st.currentWinStreak}W
+                                </span>
+                              )}
+                            </div>
                           </td>
                           <td className="px-3 py-3 text-center">{st.daysPlayed}</td>
                           <td className="px-3 py-3 text-center font-bold">
-                            {st.avgScore !== null ? st.avgScore.toFixed(1) : '-'}
+                            <div className="inline-flex items-center justify-center gap-1.5">
+                              <span>{st.avgScore !== null ? st.avgScore.toFixed(1) : '-'}</span>
+                              {st.formVsCareer !== null && st.daysPlayed >= 3 && Math.abs(st.formVsCareer) >= 1 && (
+                                <span
+                                  title={`Last 5 games avg: ${st.last5Avg?.toFixed(1)} (${st.formVsCareer > 0 ? '+' : ''}${st.formVsCareer.toFixed(1)} vs career)`}
+                                  className={`text-[10px] px-1.5 py-0.5 rounded font-bold ${
+                                    st.formVsCareer < 0
+                                      ? 'bg-emerald-100 text-emerald-800'
+                                      : 'bg-red-100 text-red-800'
+                                  }`}
+                                >
+                                  {st.formVsCareer < 0 ? `↓${Math.abs(st.formVsCareer).toFixed(0)}` : `↑${st.formVsCareer.toFixed(0)}`}
+                                </span>
+                              )}
+                            </div>
                           </td>
                           <td className="px-3 py-3 text-center">{st.bestScore ?? '-'}</td>
                           <td className="px-3 py-3 text-center">{st.worstScore ?? '-'}</td>
@@ -295,7 +372,7 @@ export default function LowballDashboard() {
                     Daily Score Progression (All Players)
                   </h2>
                   <p className="text-xs text-slate-500">
-                    Missed days connect smoothly • Dashed lines mark League Tier thresholds
+                    Click a player name in the legend to show/hide • Dashed lines mark League Tier thresholds
                   </p>
                 </div>
               </div>
@@ -312,7 +389,19 @@ export default function LowballDashboard() {
                       <XAxis dataKey="label" tick={{ fontSize: 11 }} angle={-35} textAnchor="end" height={55} />
                       <YAxis domain={[0, 700]} tick={{ fontSize: 11 }} />
                       <Tooltip />
-                      <Legend verticalAlign="top" height={36} />
+                      <Legend
+                        verticalAlign="top"
+                        height={36}
+                        wrapperStyle={{ cursor: 'pointer' }}
+                        onClick={(e) => {
+                          if (e && e.value) togglePlayerLine(String(e.value));
+                        }}
+                        formatter={(value) => (
+                          <span className={hiddenPlayers[String(value)] ? 'line-through opacity-40' : 'font-semibold'}>
+                            {value}
+                          </span>
+                        )}
+                      />
                       <ReferenceLine y={200} stroke="#16A34A" strokeDasharray="4 4" />
                       <ReferenceLine y={375} stroke="#0284C7" strokeDasharray="4 4" />
                       <ReferenceLine y={500} stroke="#D97706" strokeDasharray="4 4" />
@@ -325,6 +414,7 @@ export default function LowballDashboard() {
                           stroke={p.color_hex}
                           strokeWidth={2.5}
                           dot={{ r: 4 }}
+                          hide={!!hiddenPlayers[p.name]}
                           connectNulls
                         />
                       ))}
@@ -590,13 +680,19 @@ export default function LowballDashboard() {
                         </td>
                         {players.map((p) => {
                           const entry = s.scoresByPlayer[p.id];
+                          const tier = entry ? getLeagueForScore(entry.score) : null;
                           return (
-                            <td key={p.id} className="px-3 py-2.5 text-center">
+                            <td
+                              key={p.id}
+                              className={`px-3 py-2.5 text-center border-x border-slate-200/60 ${
+                                tier ? `${tier.bgClass} ${tier.textClass}` : ''
+                              }`}
+                            >
                               {entry ? (
                                 <span className="font-bold">
                                   {entry.score}
                                   {entry.lowballs > 0 && (
-                                    <span className="ml-1 text-[10px] bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded-full">
+                                    <span className="ml-1.5 text-[10px] bg-white/80 text-slate-900 px-1.5 py-0.5 rounded-full font-extrabold shadow-xs">
                                       {entry.lowballs} LB
                                     </span>
                                   )}
