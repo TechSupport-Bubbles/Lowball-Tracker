@@ -14,6 +14,7 @@ export default function manifest(): MetadataRoute.Manifest {
         src: '/guff.jpeg',
         sizes: '512x512',
         type: 'image/jpeg',
+        purpose: 'maskable',
       },
     ],
   };
