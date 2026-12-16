@@ -4,6 +4,7 @@ import React, { useEffect, useState, useMemo } from 'react';
 import { supabase } from './lib/supabase';
 import {
   buildAnalytics,
+  formatDateUK,
   LEAGUE_TIERS,
   Player,
   ScoreEntry,
@@ -580,7 +581,7 @@ export default function LowballDashboard() {
                     {[...analytics.sessions].reverse().map((s) => (
                       <tr key={s.sessionKey} className="hover:bg-slate-50">
                         <td className="px-3 py-2.5 font-medium whitespace-nowrap">
-                          {s.played_date}{' '}
+                          {formatDateUK(s.played_date)}{' '}
                           {s.game_label && (
                             <span className="ml-1 text-xs bg-indigo-100 text-indigo-800 px-2 py-0.5 rounded font-semibold">
                               {s.game_label}

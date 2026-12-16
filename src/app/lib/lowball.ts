@@ -80,6 +80,12 @@ export interface Player {
     }[];
   }
   
+  export function formatDateUK(isoDate: string): string {
+  const [yyyy, mm, dd] = isoDate.split('-');
+  if (!yyyy || !mm || !dd) return isoDate;
+  return `${dd}/${mm}/${yyyy.slice(-2)}`;
+}
+    
   export function buildAnalytics(players: Player[], entries: ScoreEntry[]) {
     // Group entries into individual daily sessions (supports multiple games on the same date e.g. UCL specials)
     const sessionMap = new Map<string, MatchSession>();
@@ -264,7 +270,8 @@ export interface Player {
   
     // Chart data with Best Fit linear regression per player
     const chartData = sessions.map((s, idx) => {
-      const label = s.game_label ? `${s.played_date.slice(5)} (${s.game_label})` : s.played_date.slice(5);
+      const shortDate = formatDateUK(s.played_date);
+      const label = s.game_label ? `${shortDate} (${s.game_label})` : shortDate;
       const row: Record<string, string | number | null> = {
         index: idx,
         date: s.played_date,
