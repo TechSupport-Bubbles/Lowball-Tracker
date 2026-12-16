@@ -180,7 +180,7 @@ export default function LowballDashboard() {
           <div>
             <h1 className="text-xl sm:text-2xl font-bold tracking-tight flex items-center gap-2">
               <Trophy className="w-6 h-6 text-amber-400" />
-              LOWBALL DAILY CHALLENGE
+              LOWBALL TRACKER
             </h1>
             <p className="text-xs sm:text-sm text-slate-300">
               Official League Standings, Solo Form &amp; Progression
@@ -684,15 +684,15 @@ export default function LowballDashboard() {
                           return (
                             <td
                               key={p.id}
-                              className={`px-3 py-2.5 text-center border-x border-slate-200/60 ${
+                              className={`px-2 sm:px-3 py-2.5 text-center whitespace-nowrap border-x border-slate-200/60 ${
                                 tier ? `${tier.bgClass} ${tier.textClass}` : ''
                               }`}
                             >
                               {entry ? (
-                                <span className="font-bold">
-                                  {entry.score}
+                                <span className="inline-flex items-center justify-center gap-1 font-bold">
+                                  <span>{entry.score}</span>
                                   {entry.lowballs > 0 && (
-                                    <span className="ml-1.5 text-[10px] bg-white/80 text-slate-900 px-1.5 py-0.5 rounded-full font-extrabold shadow-xs">
+                                    <span className="text-[10px] leading-none bg-white/85 text-slate-900 px-1.5 py-0.5 rounded-full font-extrabold shadow-xs shrink-0">
                                       {entry.lowballs} LB
                                     </span>
                                   )}

@@ -13,7 +13,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: 'Lowball Daily Challenge',
+  title: 'Lowball Tracker',
   description: 'Official League Standings, Solo Form & Progression',
   icons: {
     icon: '/guff.jpeg',
