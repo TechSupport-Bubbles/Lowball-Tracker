@@ -453,14 +453,20 @@ export default function LowballDashboard() {
       {/* Top Dark Slate Header */}
       <header className="bg-slate-800 text-white shadow-md">
         <div className="max-w-7xl mx-auto px-4 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-          <div>
-            <h1 className="text-xl sm:text-2xl font-bold tracking-tight flex items-center gap-2">
-              <Trophy className="w-6 h-6 text-amber-400" />
-              Lowball Tracker
-            </h1>
-            <p className="text-xs sm:text-sm text-slate-300">
-              Official League Standings, Solo Form &amp; Progression
-            </p>
+          <div className="flex items-center gap-3">
+            <img
+              src="/guff.jpeg"
+              alt="Lowball Tracker"
+              className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl object-cover border border-slate-600 shadow-sm shrink-0"
+            />
+            <div>
+              <h1 className="text-xl sm:text-2xl font-bold tracking-tight leading-tight">
+                Lowball Tracker
+              </h1>
+              <p className="text-xs sm:text-sm text-slate-300">
+                Daily Podiums, League Standings, Solo Profiles &amp; Records
+              </p>
+            </div>
           </div>
 
           <div className="flex items-center gap-2">
