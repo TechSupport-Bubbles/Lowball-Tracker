@@ -108,6 +108,10 @@ function computeSeasonSnapshot(players: Player[], sessionsUpTo: MatchSession[]):
   }));
 }
 
+function getPlayerAvatar(name: string) {
+  return `/${name.toLowerCase().trim()}.png`;
+}
+
 export default function LowballDashboard() {
   const [players, setPlayers] = useState<Player[]>([]);
   const [entries, setEntries] = useState<ScoreEntry[]>([]);
@@ -446,7 +450,7 @@ export default function LowballDashboard() {
     );
   }
 
-  const ROW_HEIGHT = 52;
+  const ROW_HEIGHT = 56;
 
   return (
     <div className="min-h-screen bg-slate-100 text-slate-900 pb-12">
@@ -558,10 +562,12 @@ export default function LowballDashboard() {
                         >
                           <td className="px-3 py-3 text-center font-bold">{st.overallRank}</td>
                           <td className="px-3 py-3 font-bold">
-                            <div className="flex items-center gap-2">
-                              <span
-                                className="w-3 h-3 rounded-full inline-block shrink-0"
-                                style={{ backgroundColor: st.player.color_hex }}
+                            <div className="flex items-center gap-2.5">
+                              <img
+                                src={getPlayerAvatar(st.player.name)}
+                                alt={st.player.name}
+                                className="w-8 h-8 rounded-full object-cover object-top border shrink-0 bg-slate-100"
+                                style={{ borderColor: st.player.color_hex }}
                               />
                               <span>{st.player.name}</span>
                               {st.currentWinStreak >= 2 && (
@@ -630,7 +636,17 @@ export default function LowballDashboard() {
                           className={idx === 0 && st.daysPlayed > 0 ? 'bg-emerald-50/80 font-semibold' : ''}
                         >
                           <td className="px-3 py-3 text-center font-bold">{st.seasonRank}</td>
-                          <td className="px-3 py-3 font-bold">{st.player.name}</td>
+                          <td className="px-3 py-3 font-bold">
+                            <div className="flex items-center gap-2.5">
+                              <img
+                                src={getPlayerAvatar(st.player.name)}
+                                alt={st.player.name}
+                                className="w-8 h-8 rounded-full object-cover object-top border shrink-0 bg-slate-100"
+                                style={{ borderColor: st.player.color_hex }}
+                              />
+                              <span>{st.player.name}</span>
+                            </div>
+                          </td>
                           <td className="px-3 py-3 text-center font-extrabold text-base">{st.seasonPoints}</td>
                           <td className="px-3 py-3 text-center font-mono text-xs">
                             <span className="text-emerald-700 font-bold">{st.dailyWins}</span>-
@@ -790,15 +806,25 @@ export default function LowballDashboard() {
 
                   {/* Animated Podium Stage */}
                   <div className="px-4 pt-8 pb-6 bg-gradient-to-b from-slate-50 to-white">
-                    <div className="flex items-end justify-center gap-3 sm:gap-6 h-56 sm:h-64 max-w-md mx-auto">
+                    <div className="flex items-end justify-center gap-3 sm:gap-6 h-72 sm:h-80 max-w-md mx-auto">
                       {/* 2nd Place */}
                       {dailyRecap.secondPlace.length > 0 && (
                         <div className="flex-1 flex flex-col items-center justify-end h-full">
                           <div
-                            className={`text-center mb-2 transition-all duration-500 delay-300 ${
+                            className={`text-center mb-2 flex flex-col items-center transition-all duration-500 delay-300 ${
                               podiumRevealed ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-4'
                             }`}
                           >
+                            <div className="flex items-center justify-center -space-x-2 mb-1">
+                              {dailyRecap.secondPlace.map((p) => (
+                                <img
+                                  key={p.player.id}
+                                  src={getPlayerAvatar(p.player.name)}
+                                  alt={p.player.name}
+                                  className="w-12 h-12 sm:w-14 sm:h-14 rounded-full object-cover object-top bg-slate-200 border-2 border-slate-400 shadow"
+                                />
+                              ))}
+                            </div>
                             <div className="font-extrabold text-sm sm:text-base text-slate-900 leading-tight">
                               {dailyRecap.secondPlace.map((p) => p.player.name).join(' & ')}
                             </div>
@@ -808,7 +834,7 @@ export default function LowballDashboard() {
                           </div>
                           <div
                             className="w-full rounded-t-xl bg-gradient-to-b from-slate-300 to-slate-400 text-slate-900 shadow-inner flex flex-col items-center justify-start pt-3 transition-all duration-700 ease-out"
-                            style={{ height: podiumRevealed ? '52%' : '0%' }}
+                            style={{ height: podiumRevealed ? '44%' : '0%' }}
                           >
                             <span className="font-black text-lg sm:text-xl">2nd</span>
                             <span className="text-[11px] font-bold opacity-80">+1 pt</span>
@@ -820,10 +846,20 @@ export default function LowballDashboard() {
                       {dailyRecap.firstPlace.length > 0 && (
                         <div className="flex-1 flex flex-col items-center justify-end h-full">
                           <div
-                            className={`text-center mb-2 transition-all duration-500 delay-500 ${
+                            className={`text-center mb-2 flex flex-col items-center transition-all duration-500 delay-500 ${
                               podiumRevealed ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-4'
                             }`}
                           >
+                            <div className="flex items-center justify-center -space-x-2 mb-1">
+                              {dailyRecap.firstPlace.map((p) => (
+                                <img
+                                  key={p.player.id}
+                                  src={getPlayerAvatar(p.player.name)}
+                                  alt={p.player.name}
+                                  className="w-14 h-14 sm:w-16 sm:h-16 rounded-full object-cover object-top bg-amber-100 border-2 border-amber-500 shadow-md"
+                                />
+                              ))}
+                            </div>
                             <div className="font-extrabold text-sm sm:text-base text-slate-900 leading-tight">
                               {dailyRecap.firstPlace.map((p) => p.player.name).join(' & ')}
                             </div>
@@ -833,7 +869,7 @@ export default function LowballDashboard() {
                           </div>
                           <div
                             className="w-full rounded-t-xl bg-gradient-to-b from-amber-300 to-amber-500 text-slate-900 shadow-md flex flex-col items-center justify-start pt-3 transition-all duration-700 ease-out delay-150"
-                            style={{ height: podiumRevealed ? '74%' : '0%' }}
+                            style={{ height: podiumRevealed ? '60%' : '0%' }}
                           >
                             <Trophy className="w-5 h-5 text-slate-900 mb-0.5" />
                             <span className="font-black text-lg sm:text-xl">1st</span>
@@ -842,14 +878,24 @@ export default function LowballDashboard() {
                         </div>
                       )}
 
-                      {/* 3rd Place (automatically hidden if ties leave no rank 3) */}
+                      {/* 3rd Place */}
                       {dailyRecap.thirdPlace.length > 0 && (
                         <div className="flex-1 flex flex-col items-center justify-end h-full">
                           <div
-                            className={`text-center mb-2 transition-all duration-500 delay-150 ${
+                            className={`text-center mb-2 flex flex-col items-center transition-all duration-500 delay-150 ${
                               podiumRevealed ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-4'
                             }`}
                           >
+                            <div className="flex items-center justify-center -space-x-2 mb-1">
+                              {dailyRecap.thirdPlace.map((p) => (
+                                <img
+                                  key={p.player.id}
+                                  src={getPlayerAvatar(p.player.name)}
+                                  alt={p.player.name}
+                                  className="w-11 h-11 sm:w-12 sm:h-12 rounded-full object-cover object-top bg-orange-100 border-2 border-amber-700 shadow"
+                                />
+                              ))}
+                            </div>
                             <div className="font-extrabold text-sm sm:text-base text-slate-900 leading-tight">
                               {dailyRecap.thirdPlace.map((p) => p.player.name).join(' & ')}
                             </div>
@@ -859,7 +905,7 @@ export default function LowballDashboard() {
                           </div>
                           <div
                             className="w-full rounded-t-xl bg-gradient-to-b from-orange-300 to-amber-700 text-white shadow-inner flex flex-col items-center justify-start pt-3 transition-all duration-700 ease-out"
-                            style={{ height: podiumRevealed ? '36%' : '0%' }}
+                            style={{ height: podiumRevealed ? '30%' : '0%' }}
                           >
                             <span className="font-black text-lg sm:text-xl">3rd</span>
                             <span className="text-[11px] font-bold opacity-85">0 pts</span>
@@ -871,10 +917,20 @@ export default function LowballDashboard() {
                     {/* Absolute Guff Callout (Hidden if fewer than 4 players played) */}
                     {dailyRecap.absoluteGuffPlayers.length > 0 && (
                       <div
-                        className={`mt-5 pt-4 border-t border-slate-200 text-center transition-all duration-500 delay-700 ${
+                        className={`mt-5 pt-4 border-t border-slate-200 flex items-center justify-center gap-2.5 transition-all duration-500 delay-700 ${
                           podiumRevealed ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-2'
                         }`}
                       >
+                        <div className="flex items-center -space-x-2 shrink-0">
+                          {dailyRecap.absoluteGuffPlayers.map((p) => (
+                            <img
+                              key={p.player.id}
+                              src={getPlayerAvatar(p.player.name)}
+                              alt={p.player.name}
+                              className="w-9 h-9 rounded-full object-cover object-top bg-red-100 border-2 border-red-400 shadow-sm"
+                            />
+                          ))}
+                        </div>
                         <p className="text-sm sm:text-base font-bold text-slate-700">
                           <span className="text-red-700 font-extrabold">
                             {dailyRecap.absoluteGuffPlayers.map((p) => p.player.name).join(' & ')}
@@ -938,10 +994,12 @@ export default function LowballDashboard() {
                               <span className="text-[10px] text-red-600 font-black">▼</span>
                             )}
                           </div>
-                          <div className="col-span-4 font-bold text-sm flex items-center gap-2">
-                            <span
-                              className="w-2.5 h-2.5 rounded-full shrink-0"
-                              style={{ backgroundColor: p.color_hex }}
+                          <div className="col-span-4 font-bold text-sm flex items-center gap-2.5">
+                            <img
+                              src={getPlayerAvatar(p.name)}
+                              alt={p.name}
+                              className="w-8 h-8 rounded-full object-cover object-top border shrink-0 bg-slate-100"
+                              style={{ borderColor: p.color_hex }}
                             />
                             <span className="truncate">{p.name}</span>
                           </div>
@@ -1001,23 +1059,25 @@ export default function LowballDashboard() {
                           const tier = getLeagueForScore(p.score);
                           return (
                             <tr key={p.player.id} className="hover:bg-slate-50">
-                              <td className="px-1.5 sm:px-3 py-3 text-center font-bold">{p.rank}</td>
-                              <td className="px-1.5 sm:px-3 py-3 font-bold">
-                                <div className="flex items-center gap-1.5 sm:gap-2">
-                                  <span
-                                    className="w-2.5 h-2.5 rounded-full shrink-0"
-                                    style={{ backgroundColor: p.player.color_hex }}
+                              <td className="px-1.5 sm:px-3 py-2.5 text-center font-bold">{p.rank}</td>
+                              <td className="px-1.5 sm:px-3 py-2.5 font-bold">
+                                <div className="flex items-center gap-1.5 sm:gap-2.5">
+                                  <img
+                                    src={getPlayerAvatar(p.player.name)}
+                                    alt={p.player.name}
+                                    className="w-7 h-7 sm:w-8 sm:h-8 rounded-full object-cover object-top border shrink-0 bg-slate-100"
+                                    style={{ borderColor: p.player.color_hex }}
                                   />
                                   <span>{p.player.name}</span>
                                 </div>
                               </td>
-                              <td className="px-1.5 sm:px-3 py-3 text-center font-extrabold tabular-nums">
+                              <td className="px-1.5 sm:px-3 py-2.5 text-center font-extrabold tabular-nums">
                                 {p.score}
                               </td>
-                              <td className="px-1.5 sm:px-3 py-3 text-center font-semibold tabular-nums">
+                              <td className="px-1.5 sm:px-3 py-2.5 text-center font-semibold tabular-nums">
                                 {p.lowballs}
                               </td>
-                              <td className="px-1.5 sm:px-3 py-3 text-center whitespace-nowrap">
+                              <td className="px-1.5 sm:px-3 py-2.5 text-center whitespace-nowrap">
                                 <span
                                   className={`px-2 sm:px-2.5 py-0.5 sm:py-1 rounded-full text-[10px] sm:text-xs font-bold ${tier.bgClass} ${tier.textClass}`}
                                 >
@@ -1068,10 +1128,12 @@ export default function LowballDashboard() {
                           key={`${rec.playerName}-${rec.title}-${idx}`}
                           className="px-4 py-2.5 flex items-center justify-between gap-2 text-sm bg-indigo-50/30"
                         >
-                          <div className="flex items-center gap-2">
-                            <span
-                              className="w-2.5 h-2.5 rounded-full shrink-0"
-                              style={{ backgroundColor: rec.color }}
+                          <div className="flex items-center gap-2.5">
+                            <img
+                              src={getPlayerAvatar(rec.playerName)}
+                              alt={rec.playerName}
+                              className="w-7 h-7 rounded-full object-cover object-top border shrink-0 bg-slate-100"
+                              style={{ borderColor: rec.color }}
                             />
                             <div>
                               <span className="font-bold text-slate-900">{rec.playerName}</span>{' '}
@@ -1108,9 +1170,10 @@ export default function LowballDashboard() {
                           : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                       }`}
                     >
-                      <span
-                        className="w-3 h-3 rounded-full"
-                        style={{ backgroundColor: p.color_hex }}
+                      <img
+                        src={getPlayerAvatar(p.name)}
+                        alt={p.name}
+                        className="w-6 h-6 rounded-full object-cover object-top bg-slate-200 border border-white/50 shrink-0"
                       />
                       {p.name}
                     </button>
@@ -1130,6 +1193,35 @@ export default function LowballDashboard() {
                 ) : (
                   <span className="text-xs text-slate-400">-</span>
                 )}
+              </div>
+            </div>
+
+            {/* Player Profile Hero Card */}
+            <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4 sm:p-5 flex items-center gap-4">
+              <img
+                src={getPlayerAvatar(activeProfile.player.name)}
+                alt={activeProfile.player.name}
+                className="w-20 h-20 sm:w-24 sm:h-24 rounded-2xl object-cover object-top bg-slate-100 border-2 shadow-sm shrink-0"
+                style={{ borderColor: activeProfile.player.color_hex }}
+              />
+              <div>
+                <h2 className="text-xl sm:text-2xl font-extrabold text-slate-900">
+                  {activeProfile.player.name}
+                </h2>
+                <div className="flex flex-wrap items-center gap-2 mt-1.5">
+                  {activeProfile.currentLeague && (
+                    <span
+                      className={`px-3 py-1 rounded-full text-xs font-bold ${activeProfile.currentLeague.bgClass} ${activeProfile.currentLeague.textClass}`}
+                    >
+                      {activeProfile.currentLeague.name}
+                    </span>
+                  )}
+                  {activeProfile.daysPlayed > 0 && (
+                    <span className="text-xs font-semibold text-slate-500">
+                      Rank #{activeProfile.overallRank} Avg • #{activeProfile.seasonRank} Season
+                    </span>
+                  )}
+                </div>
               </div>
             </div>
 
@@ -1431,7 +1523,12 @@ export default function LowballDashboard() {
                 {players.map((p) => (
                   <div key={p.id} className="grid grid-cols-12 gap-2 items-center">
                     <div className="col-span-5 font-bold text-sm flex items-center gap-2">
-                      <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: p.color_hex }} />
+                      <img
+                        src={getPlayerAvatar(p.name)}
+                        alt={p.name}
+                        className="w-6 h-6 rounded-full object-cover object-top border shrink-0 bg-slate-100"
+                        style={{ borderColor: p.color_hex }}
+                      />
                       {p.name}
                     </div>
                     <div className="col-span-4">
