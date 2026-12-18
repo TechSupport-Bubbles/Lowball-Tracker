@@ -944,19 +944,23 @@ export default function LowballDashboard() {
                             <span className="text-slate-600 font-bold">{activeRow.seconds}</span>-
                             <span className="text-red-600 font-bold">{activeRow.zeros}</span>
                           </div>
-                          <div className="col-span-3 text-center flex items-center justify-center gap-1.5">
-                            <span className="font-extrabold text-base text-slate-900">{activeRow.pts}</span>
-                            {earned > 0 && (
-                              <span
-                                className={`text-[10px] px-1.5 py-0.5 rounded-full font-extrabold transition-all duration-500 ${
-                                  earned === 3
-                                    ? 'bg-amber-100 text-amber-800'
-                                    : 'bg-sky-100 text-sky-800'
-                                } ${seasonAfter ? 'opacity-100 scale-100' : 'opacity-0 scale-75'}`}
-                              >
-                                +{earned}
-                              </span>
-                            )}
+                          <div className="col-span-3 flex items-center justify-center gap-1.5">
+                            <span className="w-7 text-right font-extrabold text-base text-slate-900 tabular-nums">
+                              {activeRow.pts}
+                            </span>
+                            <span className="w-8 flex justify-start">
+                              {earned > 0 && (
+                                <span
+                                  className={`text-[10px] px-1.5 py-0.5 rounded-full font-extrabold transition-all duration-500 ${
+                                    earned === 3
+                                      ? 'bg-amber-100 text-amber-800'
+                                      : 'bg-sky-100 text-sky-800'
+                                  } ${seasonAfter ? 'opacity-100 scale-100' : 'opacity-0 scale-75'}`}
+                                >
+                                  +{earned}
+                                </span>
+                              )}
+                            </span>
                           </div>
                         </div>
                       );
@@ -973,14 +977,17 @@ export default function LowballDashboard() {
                     </span>
                   </div>
                   <div className="overflow-x-auto">
-                    <table className="w-full text-sm">
-                      <thead className="bg-slate-700 text-white text-xs uppercase">
+                    <table className="w-full text-xs sm:text-sm">
+                      <thead className="bg-slate-700 text-white text-[11px] sm:text-xs uppercase">
                         <tr>
-                          <th className="px-3 py-2.5 text-center">Rank</th>
-                          <th className="px-3 py-2.5 text-left">Name</th>
-                          <th className="px-3 py-2.5 text-center">Score</th>
-                          <th className="px-3 py-2.5 text-center">Lowballs</th>
-                          <th className="px-3 py-2.5 text-center">League</th>
+                          <th className="px-1.5 sm:px-3 py-2.5 text-center">#</th>
+                          <th className="px-1.5 sm:px-3 py-2.5 text-left">Name</th>
+                          <th className="px-1.5 sm:px-3 py-2.5 text-center">Score</th>
+                          <th className="px-1.5 sm:px-3 py-2.5 text-center">
+                            <span className="sm:hidden">LB</span>
+                            <span className="hidden sm:inline">Lowballs</span>
+                          </th>
+                          <th className="px-1.5 sm:px-3 py-2.5 text-center">League</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-200">
@@ -988,21 +995,25 @@ export default function LowballDashboard() {
                           const tier = getLeagueForScore(p.score);
                           return (
                             <tr key={p.player.id} className="hover:bg-slate-50">
-                              <td className="px-3 py-3 text-center font-bold">{p.rank}</td>
-                              <td className="px-3 py-3 font-bold">
-                                <div className="flex items-center gap-2">
+                              <td className="px-1.5 sm:px-3 py-3 text-center font-bold">{p.rank}</td>
+                              <td className="px-1.5 sm:px-3 py-3 font-bold">
+                                <div className="flex items-center gap-1.5 sm:gap-2">
                                   <span
                                     className="w-2.5 h-2.5 rounded-full shrink-0"
                                     style={{ backgroundColor: p.player.color_hex }}
                                   />
-                                  {p.player.name}
+                                  <span>{p.player.name}</span>
                                 </div>
                               </td>
-                              <td className="px-3 py-3 text-center font-extrabold">{p.score}</td>
-                              <td className="px-3 py-3 text-center font-semibold">{p.lowballs}</td>
-                              <td className="px-3 py-3 text-center whitespace-nowrap">
+                              <td className="px-1.5 sm:px-3 py-3 text-center font-extrabold tabular-nums">
+                                {p.score}
+                              </td>
+                              <td className="px-1.5 sm:px-3 py-3 text-center font-semibold tabular-nums">
+                                {p.lowballs}
+                              </td>
+                              <td className="px-1.5 sm:px-3 py-3 text-center whitespace-nowrap">
                                 <span
-                                  className={`px-2.5 py-1 rounded-full text-xs font-bold ${tier.bgClass} ${tier.textClass}`}
+                                  className={`px-2 sm:px-2.5 py-0.5 sm:py-1 rounded-full text-[10px] sm:text-xs font-bold ${tier.bgClass} ${tier.textClass}`}
                                 >
                                   {tier.name}
                                 </span>
