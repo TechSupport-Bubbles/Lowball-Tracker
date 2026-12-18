@@ -7,6 +7,7 @@ import {
   formatDateUK,
   getLeagueForScore,
   LEAGUE_TIERS,
+  MatchSession,
   Player,
   ScoreEntry,
 } from './lib/lowball';
@@ -21,15 +22,104 @@ import {
   ResponsiveContainer,
   ReferenceLine,
 } from 'recharts';
-import { Trophy, PlusCircle, TrendingDown, User, Calendar, ShieldCheck, X, Copy, Check } from 'lucide-react';
+import {
+  Trophy,
+  PlusCircle,
+  TrendingDown,
+  User,
+  Calendar,
+  ShieldCheck,
+  X,
+  Copy,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Flame,
+  Award,
+  Sparkles,
+} from 'lucide-react';
+
+interface SeasonSnapshotRow {
+  player: Player;
+  pts: number;
+  wins: number;
+  seconds: number;
+  zeros: number;
+  avg: number | null;
+  rankIndex: number; // 0-based position
+}
+
+function computeSeasonSnapshot(players: Player[], sessionsUpTo: MatchSession[]): SeasonSnapshotRow[] {
+  const stats = players.map((player) => {
+    let pts = 0;
+    let wins = 0;
+    let seconds = 0;
+    let zeros = 0;
+    let scoreSum = 0;
+    let played = 0;
+
+    for (const s of sessionsUpTo) {
+      const pids = Object.keys(s.scoresByPlayer);
+      if (!pids.includes(player.id)) continue;
+
+      const ranked = pids
+        .map((pid) => ({ pid, score: s.scoresByPlayer[pid].score }))
+        .sort((a, b) => a.score - b.score);
+
+      const lowest = ranked[0].score;
+      const secondObj = ranked.find((r) => r.score > lowest);
+      const second = secondObj ? secondObj.score : null;
+
+      const myScore = s.scoresByPlayer[player.id].score;
+      scoreSum += myScore;
+      played++;
+
+      if (myScore === lowest) {
+        pts += 3;
+        wins++;
+      } else if (second !== null && myScore === second) {
+        pts += 1;
+        seconds++;
+      } else {
+        zeros++;
+      }
+    }
+
+    return {
+      player,
+      pts,
+      wins,
+      seconds,
+      zeros,
+      avg: played > 0 ? scoreSum / played : null,
+      rankIndex: 0,
+    };
+  });
+
+  const sorted = [...stats].sort((a, b) => {
+    if (b.pts !== a.pts) return b.pts - a.pts;
+    if (b.wins !== a.wins) return b.wins - a.wins;
+    return (a.avg ?? 9999) - (b.avg ?? 9999);
+  });
+
+  return stats.map((st) => ({
+    ...st,
+    rankIndex: sorted.findIndex((x) => x.player.id === st.player.id),
+  }));
+}
 
 export default function LowballDashboard() {
   const [players, setPlayers] = useState<Player[]>([]);
   const [entries, setEntries] = useState<ScoreEntry[]>([]);
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState<'overview' | 'profile' | 'log'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'today' | 'profile' | 'log'>('today');
   const [selectedPlayerId, setSelectedPlayerId] = useState<string>('');
+  const [selectedSessionIndex, setSelectedSessionIndex] = useState<number>(0);
   const [showAddModal, setShowAddModal] = useState(false);
+
+  // Animation states for Today's Scores tab
+  const [podiumRevealed, setPodiumRevealed] = useState(false);
+  const [seasonAfter, setSeasonAfter] = useState(false);
 
   // Add-score form state
   const [pinInput, setPinInput] = useState('');
@@ -68,12 +158,38 @@ export default function LowballDashboard() {
 
   const analytics = useMemo(() => buildAnalytics(players, entries), [players, entries]);
 
+  // Default selected session to latest game whenever sessions load/change
+  useEffect(() => {
+    if (analytics.sessions.length > 0) {
+      setSelectedSessionIndex(analytics.sessions.length - 1);
+    }
+  }, [analytics.sessions.length]);
+
+  // Replay podium & season animations whenever entering Today tab or changing date
+  useEffect(() => {
+    if (activeTab !== 'today') {
+      setPodiumRevealed(false);
+      setSeasonAfter(false);
+      return;
+    }
+
+    setPodiumRevealed(false);
+    setSeasonAfter(false);
+
+    const t1 = setTimeout(() => setPodiumRevealed(true), 80);
+    const t2 = setTimeout(() => setSeasonAfter(true), 450);
+
+    return () => {
+      clearTimeout(t1);
+      clearTimeout(t2);
+    };
+  }, [activeTab, selectedSessionIndex]);
+
   const activeProfile = useMemo(
     () => analytics.playerStats.find((p) => p.player.id === selectedPlayerId) || analytics.playerStats[0],
     [analytics, selectedPlayerId]
   );
 
-  // Merge solo player's Best Fit trendline into chart data for the Solo Profile chart
   const soloChartData = useMemo(() => {
     if (!activeProfile) return [];
     const pName = activeProfile.player.name;
@@ -83,6 +199,164 @@ export default function LowballDashboard() {
       bestFit: trendArr[i] ?? null,
     }));
   }, [analytics, activeProfile]);
+
+  // Daily Recap computations for the selected session on the Today tab
+  const dailyRecap = useMemo(() => {
+    if (analytics.sessions.length === 0) return null;
+    const safeIdx = Math.min(Math.max(0, selectedSessionIndex), analytics.sessions.length - 1);
+    const session = analytics.sessions[safeIdx];
+    const priorSessions = analytics.sessions.slice(0, safeIdx);
+    const sessionsIncluding = analytics.sessions.slice(0, safeIdx + 1);
+
+    const participants = players
+      .filter((p) => session.scoresByPlayer[p.id] !== undefined)
+      .map((p) => ({
+        player: p,
+        ...session.scoresByPlayer[p.id],
+        rank: 1,
+        pointsEarned: 0,
+      }))
+      .sort((a, b) => a.score - b.score);
+
+    // Assign standard competition ranking (e.g. 1, 1, 3, 4 or 1, 2, 2, 4)
+    for (let i = 0; i < participants.length; i++) {
+      if (i > 0 && participants[i].score === participants[i - 1].score) {
+        participants[i].rank = participants[i - 1].rank;
+      } else {
+        participants[i].rank = i + 1;
+      }
+    }
+
+    // Points earned (matching 3-1-0 logic in lowball.ts)
+    if (participants.length > 0) {
+      const lowest = participants[0].score;
+      const secondObj = participants.find((r) => r.score > lowest);
+      const second = secondObj ? secondObj.score : null;
+      for (const p of participants) {
+        if (p.score === lowest) p.pointsEarned = 3;
+        else if (second !== null && p.score === second) p.pointsEarned = 1;
+        else p.pointsEarned = 0;
+      }
+    }
+
+    const firstPlace = participants.filter((p) => p.rank === 1);
+    const secondPlace = participants.filter((p) => p.rank === 2);
+    const thirdPlace = participants.filter((p) => p.rank === 3);
+
+    // Only show "Absolute Guff" callout if 4 or more players played
+    let absoluteGuffPlayers: typeof participants = [];
+    if (participants.length >= 4) {
+      const maxScore = Math.max(...participants.map((p) => p.score));
+      absoluteGuffPlayers = participants.filter((p) => p.score === maxScore);
+    }
+
+    // Season snapshots before & after this match
+    const beforeSnapshot = computeSeasonSnapshot(players, priorSessions);
+    const afterSnapshot = computeSeasonSnapshot(players, sessionsIncluding);
+
+    // Group Records broken strictly on this day (compared against all prior games)
+    const groupRecordsBroken: { title: string; value: number; holders: string; prev: number }[] = [];
+    if (priorSessions.length > 0 && participants.length > 0) {
+      let prevLowest = Infinity;
+      let prevHighest = -Infinity;
+      let prevMostLB = -Infinity;
+
+      for (const ps of priorSessions) {
+        for (const pid of Object.keys(ps.scoresByPlayer)) {
+          const sc = ps.scoresByPlayer[pid];
+          if (sc.score < prevLowest) prevLowest = sc.score;
+          if (sc.score > prevHighest) prevHighest = sc.score;
+          if (sc.lowballs > prevMostLB) prevMostLB = sc.lowballs;
+        }
+      }
+
+      const dayLowest = Math.min(...participants.map((p) => p.score));
+      if (dayLowest < prevLowest) {
+        groupRecordsBroken.push({
+          title: 'New Lowest Single Score',
+          value: dayLowest,
+          holders: participants.filter((p) => p.score === dayLowest).map((p) => p.player.name).join(', '),
+          prev: prevLowest,
+        });
+      }
+
+      const dayHighest = Math.max(...participants.map((p) => p.score));
+      if (dayHighest > prevHighest) {
+        groupRecordsBroken.push({
+          title: 'New Highest Single Score',
+          value: dayHighest,
+          holders: participants.filter((p) => p.score === dayHighest).map((p) => p.player.name).join(', '),
+          prev: prevHighest,
+        });
+      }
+
+      const dayMostLB = Math.max(...participants.map((p) => p.lowballs));
+      if (dayMostLB > 0 && dayMostLB > prevMostLB) {
+        groupRecordsBroken.push({
+          title: 'Most Lowballs in 1 Day',
+          value: dayMostLB,
+          holders: participants.filter((p) => p.lowballs === dayMostLB).map((p) => p.player.name).join(', '),
+          prev: prevMostLB,
+        });
+      }
+    }
+
+    // Personal Records broken on this day (only if player had >= 1 prior game)
+    const personalRecordsBroken: { playerName: string; color: string; title: string; value: number; prev: number }[] = [];
+    for (const p of participants) {
+      const myPrior = priorSessions
+        .map((ps) => ps.scoresByPlayer[p.player.id])
+        .filter((x) => x !== undefined);
+      if (myPrior.length === 0) continue;
+
+      const myPrevBest = Math.min(...myPrior.map((x) => x.score));
+      const myPrevWorst = Math.max(...myPrior.map((x) => x.score));
+      const myPrevLB = Math.max(...myPrior.map((x) => x.lowballs));
+
+      if (p.score < myPrevBest) {
+        personalRecordsBroken.push({
+          playerName: p.player.name,
+          color: p.player.color_hex,
+          title: 'Personal Best (Lowest Score)',
+          value: p.score,
+          prev: myPrevBest,
+        });
+      }
+      if (p.score > myPrevWorst) {
+        personalRecordsBroken.push({
+          playerName: p.player.name,
+          color: p.player.color_hex,
+          title: 'Personal Worst (Highest Score)',
+          value: p.score,
+          prev: myPrevWorst,
+        });
+      }
+      if (p.lowballs > 0 && p.lowballs > myPrevLB) {
+        personalRecordsBroken.push({
+          playerName: p.player.name,
+          color: p.player.color_hex,
+          title: 'Personal Best Lowballs (1 Day)',
+          value: p.lowballs,
+          prev: myPrevLB,
+        });
+      }
+    }
+
+    return {
+      session,
+      sessionIndex: safeIdx,
+      totalSessions: analytics.sessions.length,
+      participants,
+      firstPlace,
+      secondPlace,
+      thirdPlace,
+      absoluteGuffPlayers,
+      beforeSnapshot,
+      afterSnapshot,
+      groupRecordsBroken,
+      personalRecordsBroken,
+    };
+  }, [analytics.sessions, players, selectedSessionIndex]);
 
   function togglePlayerLine(playerName: string) {
     setHiddenPlayers((prev) => ({ ...prev, [playerName]: !prev[playerName] }));
@@ -167,10 +441,12 @@ export default function LowballDashboard() {
   if (loading) {
     return (
       <div className="min-h-screen bg-slate-100 flex items-center justify-center text-slate-700 font-semibold">
-        Loading Lowball League...
+        Loading Lowball Tracker...
       </div>
     );
   }
+
+  const ROW_HEIGHT = 52;
 
   return (
     <div className="min-h-screen bg-slate-100 text-slate-900 pb-12">
@@ -180,7 +456,7 @@ export default function LowballDashboard() {
           <div>
             <h1 className="text-xl sm:text-2xl font-bold tracking-tight flex items-center gap-2">
               <Trophy className="w-6 h-6 text-amber-400" />
-              LOWBALL TRACKER
+              Lowball Tracker
             </h1>
             <p className="text-xs sm:text-sm text-slate-300">
               Official League Standings, Solo Form &amp; Progression
@@ -208,26 +484,28 @@ export default function LowballDashboard() {
         </div>
 
         {/* Navigation Tabs */}
-        <div className="max-w-7xl mx-auto px-4 flex gap-2 border-t border-slate-700 pt-2">
+        <div className="max-w-7xl mx-auto px-4 flex gap-1.5 sm:gap-2 border-t border-slate-700 pt-2 overflow-x-auto">
           {[
-            { id: 'overview', label: 'Leaderboard & Overview', icon: Trophy },
-            { id: 'profile', label: 'Solo Player Profiles', icon: User },
-            { id: 'log', label: 'Match Log & Rules', icon: Calendar },
+            { id: 'today', label: "Today's Scores", shortLabel: 'Today', icon: Flame },
+            { id: 'overview', label: 'Leaderboard & Overview', shortLabel: 'Leaderboard', icon: Trophy },
+            { id: 'profile', label: 'Solo Player Profiles', shortLabel: 'Profiles', icon: User },
+            { id: 'log', label: 'Match Log & Rules', shortLabel: 'Match Log', icon: Calendar },
           ].map((tab) => {
             const Icon = tab.icon;
             const isActive = activeTab === tab.id;
             return (
               <button
                 key={tab.id}
-                onClick={() => setActiveTab(tab.id as 'overview' | 'profile' | 'log')}
-                className={`px-4 py-2.5 text-sm font-semibold rounded-t-lg flex items-center gap-2 transition cursor-pointer ${
+                onClick={() => setActiveTab(tab.id as 'overview' | 'today' | 'profile' | 'log')}
+                className={`px-3 sm:px-4 py-2.5 text-xs sm:text-sm font-semibold rounded-t-lg flex items-center gap-1.5 sm:gap-2 transition whitespace-nowrap cursor-pointer ${
                   isActive
                     ? 'bg-slate-100 text-slate-900'
                     : 'text-slate-300 hover:text-white hover:bg-slate-700/60'
                 }`}
               >
-                <Icon className="w-4 h-4" />
-                {tab.label}
+                <Icon className="w-4 h-4 shrink-0" />
+                <span className="hidden sm:inline">{tab.label}</span>
+                <span className="sm:hidden">{tab.shortLabel}</span>
               </button>
             );
           })}
@@ -448,7 +726,353 @@ export default function LowballDashboard() {
           </>
         )}
 
-        {/* ================= TAB 2: SOLO PLAYER PROFILES ================= */}
+        {/* ================= TAB 2: TODAY'S SCORES ================= */}
+        {activeTab === 'today' && (
+          <div className="space-y-6 max-w-3xl mx-auto">
+            {!dailyRecap ? (
+              <div className="bg-white rounded-xl border border-slate-200 p-10 text-center text-slate-500 font-semibold">
+                No games logged yet. Tap &ldquo;Log Scores&rdquo; to add your first match!
+              </div>
+            ) : (
+              <>
+                {/* Date Stepper + Animated Podium Card */}
+                <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
+                  {/* Date Navigation Bar */}
+                  <div className="bg-slate-800 text-white px-3 sm:px-5 py-3 flex items-center justify-between gap-2">
+                    <button
+                      onClick={() => setSelectedSessionIndex((i) => Math.max(0, i - 1))}
+                      disabled={dailyRecap.sessionIndex === 0}
+                      className="p-1.5 rounded-lg hover:bg-slate-700 disabled:opacity-30 disabled:cursor-not-allowed transition cursor-pointer"
+                      aria-label="Previous game"
+                    >
+                      <ChevronLeft className="w-5 h-5" />
+                    </button>
+
+                    <div className="text-center flex flex-col items-center">
+                      <div className="font-bold text-sm sm:text-base tracking-wide flex items-center justify-center gap-2">
+                        <span>{formatDateUK(dailyRecap.session.played_date)}</span>
+                        {dailyRecap.session.game_label && (
+                          <span className="text-xs bg-indigo-500 text-white px-2 py-0.5 rounded-full font-semibold">
+                            {dailyRecap.session.game_label}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-slate-300">
+                        Game {dailyRecap.sessionIndex + 1} of {dailyRecap.totalSessions}
+                      </div>
+                      {dailyRecap.sessionIndex < dailyRecap.totalSessions - 1 && (
+                        <button
+                          onClick={() => setSelectedSessionIndex(dailyRecap.totalSessions - 1)}
+                          className="mt-1.5 text-[11px] font-bold bg-emerald-600 hover:bg-emerald-500 text-white px-2.5 py-0.5 rounded-full transition cursor-pointer"
+                        >
+                          Go to Today
+                        </button>
+                      )}
+                    </div>
+
+                    <button
+                      onClick={() =>
+                        setSelectedSessionIndex((i) => Math.min(dailyRecap.totalSessions - 1, i + 1))
+                      }
+                      disabled={dailyRecap.sessionIndex >= dailyRecap.totalSessions - 1}
+                      className="p-1.5 rounded-lg hover:bg-slate-700 disabled:opacity-30 disabled:cursor-not-allowed transition cursor-pointer"
+                      aria-label="Next game"
+                    >
+                      <ChevronRight className="w-5 h-5" />
+                    </button>
+                  </div>
+
+                  {/* Animated Podium Stage */}
+                  <div className="px-4 pt-8 pb-6 bg-gradient-to-b from-slate-50 to-white">
+                    <div className="flex items-end justify-center gap-3 sm:gap-6 h-56 sm:h-64 max-w-md mx-auto">
+                      {/* 2nd Place */}
+                      {dailyRecap.secondPlace.length > 0 && (
+                        <div className="flex-1 flex flex-col items-center justify-end h-full">
+                          <div
+                            className={`text-center mb-2 transition-all duration-500 delay-300 ${
+                              podiumRevealed ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-4'
+                            }`}
+                          >
+                            <div className="font-extrabold text-sm sm:text-base text-slate-900 leading-tight">
+                              {dailyRecap.secondPlace.map((p) => p.player.name).join(' & ')}
+                            </div>
+                            <div className="text-xs font-bold text-slate-500">
+                              {dailyRecap.secondPlace[0].score}
+                            </div>
+                          </div>
+                          <div
+                            className="w-full rounded-t-xl bg-gradient-to-b from-slate-300 to-slate-400 text-slate-900 shadow-inner flex flex-col items-center justify-start pt-3 transition-all duration-700 ease-out"
+                            style={{ height: podiumRevealed ? '52%' : '0%' }}
+                          >
+                            <span className="font-black text-lg sm:text-xl">2nd</span>
+                            <span className="text-[11px] font-bold opacity-80">+1 pt</span>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* 1st Place */}
+                      {dailyRecap.firstPlace.length > 0 && (
+                        <div className="flex-1 flex flex-col items-center justify-end h-full">
+                          <div
+                            className={`text-center mb-2 transition-all duration-500 delay-500 ${
+                              podiumRevealed ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-4'
+                            }`}
+                          >
+                            <div className="font-extrabold text-sm sm:text-base text-slate-900 leading-tight">
+                              {dailyRecap.firstPlace.map((p) => p.player.name).join(' & ')}
+                            </div>
+                            <div className="text-xs font-bold text-emerald-700">
+                              {dailyRecap.firstPlace[0].score}
+                            </div>
+                          </div>
+                          <div
+                            className="w-full rounded-t-xl bg-gradient-to-b from-amber-300 to-amber-500 text-slate-900 shadow-md flex flex-col items-center justify-start pt-3 transition-all duration-700 ease-out delay-150"
+                            style={{ height: podiumRevealed ? '74%' : '0%' }}
+                          >
+                            <Trophy className="w-5 h-5 text-slate-900 mb-0.5" />
+                            <span className="font-black text-lg sm:text-xl">1st</span>
+                            <span className="text-[11px] font-bold opacity-85">+3 pts</span>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* 3rd Place (automatically hidden if ties leave no rank 3) */}
+                      {dailyRecap.thirdPlace.length > 0 && (
+                        <div className="flex-1 flex flex-col items-center justify-end h-full">
+                          <div
+                            className={`text-center mb-2 transition-all duration-500 delay-150 ${
+                              podiumRevealed ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-4'
+                            }`}
+                          >
+                            <div className="font-extrabold text-sm sm:text-base text-slate-900 leading-tight">
+                              {dailyRecap.thirdPlace.map((p) => p.player.name).join(' & ')}
+                            </div>
+                            <div className="text-xs font-bold text-slate-500">
+                              {dailyRecap.thirdPlace[0].score}
+                            </div>
+                          </div>
+                          <div
+                            className="w-full rounded-t-xl bg-gradient-to-b from-orange-300 to-amber-700 text-white shadow-inner flex flex-col items-center justify-start pt-3 transition-all duration-700 ease-out"
+                            style={{ height: podiumRevealed ? '36%' : '0%' }}
+                          >
+                            <span className="font-black text-lg sm:text-xl">3rd</span>
+                            <span className="text-[11px] font-bold opacity-85">0 pts</span>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Absolute Guff Callout (Hidden if fewer than 4 players played) */}
+                    {dailyRecap.absoluteGuffPlayers.length > 0 && (
+                      <div
+                        className={`mt-5 pt-4 border-t border-slate-200 text-center transition-all duration-500 delay-700 ${
+                          podiumRevealed ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-2'
+                        }`}
+                      >
+                        <p className="text-sm sm:text-base font-bold text-slate-700">
+                          <span className="text-red-700 font-extrabold">
+                            {dailyRecap.absoluteGuffPlayers.map((p) => p.player.name).join(' & ')}
+                          </span>{' '}
+                          {dailyRecap.absoluteGuffPlayers.length > 1 ? 'were' : 'was'}{' '}
+                          <span className="bg-red-100 text-red-800 px-2 py-0.5 rounded font-extrabold">
+                            Absolute Guff.
+                          </span>
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Animated Season Standings Impact */}
+                <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
+                  <div className="bg-slate-800 text-white px-4 py-3 flex items-center justify-between">
+                    <span className="font-bold text-sm tracking-wide">
+                      SEASON TABLE IMPACT (3-1-0)
+                    </span>
+                    <span className="text-[11px] text-slate-300 font-semibold">
+                      {seasonAfter ? 'After Match' : 'Before Match'}
+                    </span>
+                  </div>
+
+                  <div className="bg-slate-700 text-white text-[11px] font-bold uppercase grid grid-cols-12 px-4 py-2">
+                    <div className="col-span-2 text-center">Rank</div>
+                    <div className="col-span-4">Player</div>
+                    <div className="col-span-3 text-center">Record</div>
+                    <div className="col-span-3 text-center">Points</div>
+                  </div>
+
+                  <div
+                    className="relative w-full bg-white"
+                    style={{ height: `${players.length * ROW_HEIGHT}px` }}
+                  >
+                    {players.map((p) => {
+                      const beforeRow = dailyRecap.beforeSnapshot.find((r) => r.player.id === p.id)!;
+                      const afterRow = dailyRecap.afterSnapshot.find((r) => r.player.id === p.id)!;
+                      const activeRow = seasonAfter ? afterRow : beforeRow;
+                      const earned = afterRow.pts - beforeRow.pts;
+                      const rankDiff = beforeRow.rankIndex - afterRow.rankIndex;
+
+                      return (
+                        <div
+                          key={p.id}
+                          className={`absolute left-0 right-0 grid grid-cols-12 items-center px-4 border-b border-slate-200 transition-transform duration-700 ease-out ${
+                            activeRow.rankIndex === 0 && afterRow.pts > 0 ? 'bg-emerald-50/70' : 'bg-white'
+                          }`}
+                          style={{
+                            height: `${ROW_HEIGHT}px`,
+                            transform: `translateY(${activeRow.rankIndex * ROW_HEIGHT}px)`,
+                          }}
+                        >
+                          <div className="col-span-2 text-center font-extrabold text-sm flex items-center justify-center gap-1">
+                            <span>{activeRow.rankIndex + 1}</span>
+                            {seasonAfter && rankDiff > 0 && (
+                              <span className="text-[10px] text-emerald-700 font-black">▲</span>
+                            )}
+                            {seasonAfter && rankDiff < 0 && (
+                              <span className="text-[10px] text-red-600 font-black">▼</span>
+                            )}
+                          </div>
+                          <div className="col-span-4 font-bold text-sm flex items-center gap-2">
+                            <span
+                              className="w-2.5 h-2.5 rounded-full shrink-0"
+                              style={{ backgroundColor: p.color_hex }}
+                            />
+                            <span className="truncate">{p.name}</span>
+                          </div>
+                          <div className="col-span-3 text-center font-mono text-xs">
+                            <span className="text-emerald-700 font-bold">{activeRow.wins}</span>-
+                            <span className="text-slate-600 font-bold">{activeRow.seconds}</span>-
+                            <span className="text-red-600 font-bold">{activeRow.zeros}</span>
+                          </div>
+                          <div className="col-span-3 text-center flex items-center justify-center gap-1.5">
+                            <span className="font-extrabold text-base text-slate-900">{activeRow.pts}</span>
+                            {earned > 0 && (
+                              <span
+                                className={`text-[10px] px-1.5 py-0.5 rounded-full font-extrabold transition-all duration-500 ${
+                                  earned === 3
+                                    ? 'bg-amber-100 text-amber-800'
+                                    : 'bg-sky-100 text-sky-800'
+                                } ${seasonAfter ? 'opacity-100 scale-100' : 'opacity-0 scale-75'}`}
+                              >
+                                +{earned}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Daily Scores Breakdown Table */}
+                <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
+                  <div className="bg-slate-800 text-white px-4 py-3 flex items-center justify-between gap-2">
+                    <span className="font-bold text-sm tracking-wide">DAILY BREAKDOWN</span>
+                    <span className="text-xs bg-slate-700 px-2.5 py-1 rounded-full font-semibold text-slate-100">
+                      Group Avg: {dailyRecap.session.groupAvg !== null ? dailyRecap.session.groupAvg.toFixed(1) : '-'}
+                    </span>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-sm">
+                      <thead className="bg-slate-700 text-white text-xs uppercase">
+                        <tr>
+                          <th className="px-3 py-2.5 text-center">Rank</th>
+                          <th className="px-3 py-2.5 text-left">Name</th>
+                          <th className="px-3 py-2.5 text-center">Score</th>
+                          <th className="px-3 py-2.5 text-center">Lowballs</th>
+                          <th className="px-3 py-2.5 text-center">League</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200">
+                        {dailyRecap.participants.map((p) => {
+                          const tier = getLeagueForScore(p.score);
+                          return (
+                            <tr key={p.player.id} className="hover:bg-slate-50">
+                              <td className="px-3 py-3 text-center font-bold">{p.rank}</td>
+                              <td className="px-3 py-3 font-bold">
+                                <div className="flex items-center gap-2">
+                                  <span
+                                    className="w-2.5 h-2.5 rounded-full shrink-0"
+                                    style={{ backgroundColor: p.player.color_hex }}
+                                  />
+                                  {p.player.name}
+                                </div>
+                              </td>
+                              <td className="px-3 py-3 text-center font-extrabold">{p.score}</td>
+                              <td className="px-3 py-3 text-center font-semibold">{p.lowballs}</td>
+                              <td className="px-3 py-3 text-center whitespace-nowrap">
+                                <span
+                                  className={`px-2.5 py-1 rounded-full text-xs font-bold ${tier.bgClass} ${tier.textClass}`}
+                                >
+                                  {tier.name}
+                                </span>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                {/* Group Records Broken Card (Only shows if broken on this day) */}
+                {dailyRecap.groupRecordsBroken.length > 0 && (
+                  <div className="bg-white rounded-xl shadow-sm border border-amber-300 overflow-hidden">
+                    <div className="bg-amber-500 text-slate-900 px-4 py-3 font-extrabold text-sm tracking-wide flex items-center gap-2">
+                      <Award className="w-5 h-5" />
+                      GROUP RECORDS BROKEN
+                    </div>
+                    <div className="divide-y divide-amber-100">
+                      {dailyRecap.groupRecordsBroken.map((rec) => (
+                        <div key={rec.title} className="px-4 py-3 flex items-center justify-between gap-2 bg-amber-50/40">
+                          <div>
+                            <div className="font-bold text-slate-900 text-sm">{rec.title}</div>
+                            <div className="text-xs text-slate-600">
+                              Set by <span className="font-bold text-slate-900">{rec.holders}</span> (prev: {rec.prev})
+                            </div>
+                          </div>
+                          <div className="text-xl font-black text-amber-700">{rec.value}</div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Personal Records Broken Card (Only shows below if any player hit a PB/Worst/LB record) */}
+                {dailyRecap.personalRecordsBroken.length > 0 && (
+                  <div className="bg-white rounded-xl shadow-sm border border-indigo-200 overflow-hidden">
+                    <div className="bg-indigo-600 text-white px-4 py-2.5 font-bold text-xs uppercase tracking-wide flex items-center gap-2">
+                      <Sparkles className="w-4 h-4" />
+                      Personal Records
+                    </div>
+                    <div className="divide-y divide-indigo-100">
+                      {dailyRecap.personalRecordsBroken.map((rec, idx) => (
+                        <div
+                          key={`${rec.playerName}-${rec.title}-${idx}`}
+                          className="px-4 py-2.5 flex items-center justify-between gap-2 text-sm bg-indigo-50/30"
+                        >
+                          <div className="flex items-center gap-2">
+                            <span
+                              className="w-2.5 h-2.5 rounded-full shrink-0"
+                              style={{ backgroundColor: rec.color }}
+                            />
+                            <div>
+                              <span className="font-bold text-slate-900">{rec.playerName}</span>{' '}
+                              <span className="text-slate-600 text-xs">— {rec.title} (prev: {rec.prev})</span>
+                            </div>
+                          </div>
+                          <div className="font-extrabold text-indigo-800">{rec.value}</div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        )}
+
+        {/* ================= TAB 3: SOLO PLAYER PROFILES ================= */}
         {activeTab === 'profile' && activeProfile && (
           <div className="space-y-6">
             {/* Player Switcher Bar */}
@@ -647,7 +1271,7 @@ export default function LowballDashboard() {
           </div>
         )}
 
-        {/* ================= TAB 3: MATCH LOG & RULES ================= */}
+        {/* ================= TAB 4: MATCH LOG & RULES ================= */}
         {activeTab === 'log' && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
             <div className="lg:col-span-8 bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
