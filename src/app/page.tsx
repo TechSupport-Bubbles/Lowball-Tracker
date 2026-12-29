@@ -82,11 +82,6 @@ function isNewRulesSeason(seasonKey: string): boolean {
   return seasonKey !== '2026-S1' && seasonKey >= '2027-01';
 }
 
-function getCurrentCalendarSeasonKey(): string {
-  const today = new Date().toISOString().slice(0, 7);
-  return today <= '2026-12' ? '2026-S1' : today;
-}
-
 function formatPointsBadge(pts: number): string {
   const abs = Math.abs(pts);
   const unit = abs === 1 ? 'pt' : 'pts';
@@ -260,6 +255,7 @@ export default function LowballDashboard() {
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<'overview' | 'today' | 'profile' | 'log'>('today');
   const [selectedSeason, setSelectedSeason] = useState<string>('2026-S1');
+  const [currentSeasonKey, setCurrentSeasonKey] = useState<string>('2026-S1');
   const [selectedPlayerId, setSelectedPlayerId] = useState<string>('');
   const [selectedSessionIndex, setSelectedSessionIndex] = useState<number>(0);
 
@@ -301,7 +297,10 @@ export default function LowballDashboard() {
   }
 
   useEffect(() => {
-    setPlayedDate(new Date().toISOString().split('T')[0]);
+    const today = new Date().toISOString().split('T')[0];
+    setPlayedDate(today);
+    const ym = today.slice(0, 7);
+    setCurrentSeasonKey(ym <= '2026-12' ? '2026-S1' : ym);
     fetchData();
   }, []);
 
@@ -318,11 +317,10 @@ export default function LowballDashboard() {
 
   // Default to the current calendar season once loaded
   useEffect(() => {
-    const cur = getCurrentCalendarSeasonKey();
-    if (availableSeasons.includes(cur)) {
-      setSelectedSeason(cur);
+    if (availableSeasons.includes(currentSeasonKey)) {
+      setSelectedSeason(currentSeasonKey);
     }
-  }, []);
+  }, [availableSeasons, currentSeasonKey]);
 
   // Season awards & trophy cabinet tallies
   const seasonSummaries = useMemo<SeasonAwardSummary[]>(() => {
@@ -434,7 +432,6 @@ export default function LowballDashboard() {
   // Titles = 1st in season, Spoons = last in season, Utter Guff = last in season (new trophy).
   // Crown goes to the winner of the previous completed season.
   const completedHonours = useMemo(() => {
-    const currentSeasonKey = getCurrentCalendarSeasonKey();
     const completed = seasonSummaries.filter(
       (m) => m.seasonKey < currentSeasonKey && m.championIds.length > 0
     );
@@ -459,7 +456,7 @@ export default function LowballDashboard() {
       spoonCounts,
       utterGuffCounts,
     };
-  }, [seasonSummaries]);
+  }, [seasonSummaries, currentSeasonKey]);
 
   // Filtered sessions for active season dropdown
   const filteredSessions = useMemo(() => {
