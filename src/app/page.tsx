@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useEffect, useState, useMemo, useRef } from 'react';
 import { supabase } from './lib/supabase';
 import {
   buildAnalytics,
@@ -40,6 +40,12 @@ import {
   Trash2,
   Pencil,
   Swords,
+  ArrowUpDown,
+  Info,
+  Target,
+  Zap,
+  AlertTriangle,
+  Activity,
 } from 'lucide-react';
 
 // Season 2+ (Jan 2027 onward) applies the -1 pt penalty for 550+ scores
@@ -98,6 +104,8 @@ interface SeasonSnapshotRow {
   penalties: number;
   avg: number | null;
   rankIndex: number;
+  recentForm: Array<1 | 2 | 3 | 4 | '4p'>;
+  winStreak: number;
 }
 
 interface SeasonAwardSummary {
@@ -112,6 +120,10 @@ interface SeasonAwardSummary {
   mostConsistent: { name: string } | null;
 }
 
+type OverallSortKey = 'avg' | 'best' | 'worst' | 'over550Count' | 'wins' | 'played';
+
+// Updated 550+ penalty rule:
+// If multiple players (or everyone) score >= 550, ONLY last place (highest score in that session) loses -1 pt.
 function scoreSessionPoints(
   session: MatchSession,
   playerId: string,
@@ -120,12 +132,11 @@ function scoreSessionPoints(
   const entry = session.scoresByPlayer[playerId];
   if (!entry) return { pts: 0, place: 0, penalty: 0 };
 
-  const rankedScores = Object.values(session.scoresByPlayer)
-    .map((e) => e.score)
-    .sort((a, b) => a - b);
-
+  const allScores = Object.values(session.scoresByPlayer).map((e) => e.score);
+  const rankedScores = [...allScores].sort((a, b) => a - b);
   const uniqueScores = Array.from(new Set(rankedScores));
   const rankIdx = uniqueScores.indexOf(entry.score);
+  const maxSessionScore = Math.max(...allScores);
 
   let basePts = 0;
   let place: 1 | 2 | 3 | 4 | 0 = 0;
@@ -158,7 +169,12 @@ function scoreSessionPoints(
   }
 
   const penalty =
-    ENABLE_550_PENALTY && useNewRules && entry.score >= DANGER_ZONE_SCORE ? -1 : 0;
+    ENABLE_550_PENALTY &&
+    useNewRules &&
+    entry.score >= DANGER_ZONE_SCORE &&
+    entry.score === maxSessionScore
+      ? -1
+      : 0;
 
   return { pts: basePts + penalty, place, penalty };
 }
@@ -176,6 +192,7 @@ function computeSeasonSnapshot(
     let penalties = 0;
     let scoreSum = 0;
     let played = 0;
+    const formHistory: Array<1 | 2 | 3 | 4 | '4p'> = [];
 
     for (const s of sessionsUpTo) {
       if (s.scoresByPlayer[player.id] === undefined) continue;
@@ -191,6 +208,16 @@ function computeSeasonSnapshot(
       else if (place === 2) seconds++;
       else if (place === 3) thirds++;
       else zeros++;
+
+      if (place >= 1 && place <= 4) {
+        formHistory.push(penalty < 0 ? '4p' : (place as 1 | 2 | 3 | 4));
+      }
+    }
+
+    let winStreak = 0;
+    for (let i = formHistory.length - 1; i >= 0; i--) {
+      if (formHistory[i] === 1) winStreak++;
+      else break;
     }
 
     return {
@@ -203,6 +230,8 @@ function computeSeasonSnapshot(
       penalties,
       avg: played > 0 ? scoreSum / played : null,
       rankIndex: 0,
+      recentForm: formHistory.slice(-5),
+      winStreak,
     };
   });
 
@@ -249,15 +278,81 @@ function GuffText({
   );
 }
 
+// Custom dark-slate Recharts tooltip sorted by lowest score first
+function CustomScoreTooltip({
+  active,
+  payload,
+  label,
+}: {
+  active?: boolean;
+  payload?: Array<{
+    name?: string;
+    value?: number | string;
+    color?: string;
+    dataKey?: string;
+  }>;
+  label?: string;
+}) {
+  if (!active || !payload || payload.length === 0) return null;
+
+  const sorted = [...payload]
+    .filter((entry) => typeof entry.value === 'number' && !Number.isNaN(entry.value))
+    .sort((a, b) => Number(a.value) - Number(b.value));
+
+  return (
+    <div className="bg-[#112633] text-[#F2ECD9] rounded-xl border-2 border-[#F8D258]/70 shadow-xl px-3.5 py-2.5 text-xs min-w-[180px]">
+      <div className="font-bold text-slate-300 mb-1.5 pb-1 border-b border-[#264E5E]">
+        {label}
+      </div>
+      <div className="space-y-1">
+        {sorted.map((entry, idx) => {
+          const val = Number(entry.value);
+          const isTrendLine = entry.dataKey === 'groupAvg' || entry.dataKey === 'bestFit';
+          const tier = !isTrendLine ? getLeagueForScore(val) : null;
+          return (
+            <div
+              key={`${entry.name}-${idx}`}
+              className="flex items-center justify-between gap-3"
+            >
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span
+                  className="w-2.5 h-2.5 rounded-full shrink-0"
+                  style={{ backgroundColor: entry.color || '#94A3B8' }}
+                />
+                <span className="font-semibold truncate">{entry.name}</span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span className="font-extrabold tabular-nums">
+                  {Number.isInteger(val) ? val : val.toFixed(1)}
+                </span>
+                {tier && (
+                  <span className="text-[10px] text-slate-400 hidden sm:inline">
+                    {tier.name}
+                  </span>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 export default function LowballDashboard() {
   const [players, setPlayers] = useState<Player[]>([]);
   const [entries, setEntries] = useState<ScoreEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<'overview' | 'today' | 'profile' | 'log'>('today');
   const [selectedSeason, setSelectedSeason] = useState<string>('2026-S1');
-  const [currentSeasonKey, setCurrentSeasonKey] = useState<string>('2026-S1');
+  const [currentCalendarSeason, setCurrentCalendarSeason] = useState<string>('2026-S1');
+  const [todayStr, setTodayStr] = useState<string>('');
   const [selectedPlayerId, setSelectedPlayerId] = useState<string>('');
   const [selectedSessionIndex, setSelectedSessionIndex] = useState<number>(0);
+
+  // Overall standings sort state
+  const [overallSortKey, setOverallSortKey] = useState<OverallSortKey>('avg');
+  const [overallSortAsc, setOverallSortAsc] = useState<boolean>(true);
 
   // Add / Edit / Delete modal state
   const [showAddModal, setShowAddModal] = useState(false);
@@ -269,12 +364,25 @@ export default function LowballDashboard() {
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
   const [formSuccess, setFormSuccess] = useState('');
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   // Animations & UI toggles
   const [podiumRevealed, setPodiumRevealed] = useState(false);
   const [seasonAfter, setSeasonAfter] = useState(false);
   const [hiddenPlayers, setHiddenPlayers] = useState<Record<string, boolean>>({});
   const [copiedRecap, setCopiedRecap] = useState(false);
+  const [showStandingsInfo, setShowStandingsInfo] = useState(false);
+  const [showTrophyInfo, setShowTrophyInfo] = useState(false);
+
+  // Touch swipe tracking on Today tab
+  const touchStartX = useRef<number | null>(null);
+
+  function showToast(msg: string) {
+    setToastMessage(msg);
+    setTimeout(() => {
+      setToastMessage((cur) => (cur === msg ? null : cur));
+    }, 3500);
+  }
 
   async function fetchData() {
     setLoading(true);
@@ -299,8 +407,9 @@ export default function LowballDashboard() {
   useEffect(() => {
     const today = new Date().toISOString().split('T')[0];
     setPlayedDate(today);
+    setTodayStr(today);
     const ym = today.slice(0, 7);
-    setCurrentSeasonKey(ym <= '2026-12' ? '2026-S1' : ym);
+    setCurrentCalendarSeason(ym <= '2026-12' ? '2026-S1' : ym);
     fetchData();
   }, []);
 
@@ -317,10 +426,35 @@ export default function LowballDashboard() {
 
   // Default to the current calendar season once loaded
   useEffect(() => {
-    if (availableSeasons.includes(currentSeasonKey)) {
-      setSelectedSeason(currentSeasonKey);
+    if (availableSeasons.includes(currentCalendarSeason)) {
+      setSelectedSeason(currentCalendarSeason);
     }
-  }, [availableSeasons, currentSeasonKey]);
+  }, [availableSeasons, currentCalendarSeason]);
+
+  // Keyboard arrow navigation on Today's Scores tab
+  useEffect(() => {
+    if (activeTab !== 'today' || analytics.sessions.length === 0) return;
+
+    function handleKeyDown(e: KeyboardEvent) {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')
+      ) {
+        return;
+      }
+      if (showAddModal) return;
+
+      if (e.key === 'ArrowLeft') {
+        setSelectedSessionIndex((i) => Math.max(0, i - 1));
+      } else if (e.key === 'ArrowRight') {
+        setSelectedSessionIndex((i) => Math.min(analytics.sessions.length - 1, i + 1));
+      }
+    }
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [activeTab, analytics.sessions.length, showAddModal]);
 
   // Season awards & trophy cabinet tallies
   const seasonSummaries = useMemo<SeasonAwardSummary[]>(() => {
@@ -429,11 +563,10 @@ export default function LowballDashboard() {
   }, [analytics.sessions, availableSeasons, players]);
 
   // Trophy Cabinet counts only increment once a season has ended (seasonKey < currentSeasonKey).
-  // Titles = 1st in season, Spoons = last in season, Utter Guff = last in season (new trophy).
   // Crown goes to the winner of the previous completed season.
   const completedHonours = useMemo(() => {
     const completed = seasonSummaries.filter(
-      (m) => m.seasonKey < currentSeasonKey && m.championIds.length > 0
+      (m) => m.seasonKey < currentCalendarSeason && m.championIds.length > 0
     );
 
     const trophyCounts: Record<string, number> = {};
@@ -456,7 +589,7 @@ export default function LowballDashboard() {
       spoonCounts,
       utterGuffCounts,
     };
-  }, [seasonSummaries, currentSeasonKey]);
+  }, [seasonSummaries, currentCalendarSeason]);
 
   // Filtered sessions for active season dropdown
   const filteredSessions = useMemo(() => {
@@ -464,59 +597,92 @@ export default function LowballDashboard() {
     return analytics.sessions.filter((s) => getSeasonKey(s.played_date) === selectedSeason);
   }, [analytics.sessions, selectedSeason]);
 
+  // Progression chart data filtered by the active season dropdown
+  const filteredChartData = useMemo(() => {
+    return filteredSessions.map((s) => {
+      const dateStr = formatDateUK(s.played_date).slice(0, 5);
+      const label = s.game_label ? `${dateStr} (${s.game_label})` : dateStr;
+      const row: Record<string, string | number | null> = { label, groupAvg: s.groupAvg };
+      players.forEach((p) => {
+        const sc = s.scoresByPlayer[p.id];
+        row[p.name] = sc !== undefined ? sc.score : null;
+      });
+      return row;
+    });
+  }, [filteredSessions, players]);
+
   const seasonTableRows = useMemo(() => {
     const snap = computeSeasonSnapshot(players, filteredSessions);
     return [...snap].sort((a, b) => a.rankIndex - b.rankIndex);
   }, [players, filteredSessions]);
 
+  function handleOverallSort(key: OverallSortKey) {
+    if (overallSortKey === key) {
+      setOverallSortAsc((prev) => !prev);
+    } else {
+      setOverallSortKey(key);
+      // Lowest is better for avg & best; highest is better for wins/played/worst/550+
+      setOverallSortAsc(key === 'avg' || key === 'best');
+    }
+  }
+
   const overallTableRows = useMemo(() => {
-    return players
-      .map((player) => {
-        const scores = filteredSessions
-          .map((s) => s.scoresByPlayer[player.id])
-          .filter((x): x is { score: number; lowballs: number; id: string } => x !== undefined);
-        const played = scores.length;
-        const avg = played > 0 ? scores.reduce((a, b) => a + b.score, 0) / played : null;
-        const best = played > 0 ? Math.min(...scores.map((x) => x.score)) : null;
-        const worst = played > 0 ? Math.max(...scores.map((x) => x.score)) : null;
-        const latest = played > 0 ? scores[scores.length - 1].score : null;
-        const over550Count = scores.filter((x) => x.score >= DANGER_ZONE_SCORE).length;
+    const base = players.map((player) => {
+      const scores = filteredSessions
+        .map((s) => s.scoresByPlayer[player.id])
+        .filter((x): x is { score: number; lowballs: number; id: string } => x !== undefined);
+      const played = scores.length;
+      const avg = played > 0 ? scores.reduce((a, b) => a + b.score, 0) / played : null;
+      const best = played > 0 ? Math.min(...scores.map((x) => x.score)) : null;
+      const worst = played > 0 ? Math.max(...scores.map((x) => x.score)) : null;
+      const latest = played > 0 ? scores[scores.length - 1].score : null;
+      const over550Count = scores.filter((x) => x.score >= DANGER_ZONE_SCORE).length;
 
-        let wins = 0;
-        for (const s of filteredSessions) {
-          if (s.scoresByPlayer[player.id] === undefined) continue;
-          const useNew = isNewRulesSeason(getSeasonKey(s.played_date));
-          if (scoreSessionPoints(s, player.id, useNew).place === 1) wins++;
-        }
+      let wins = 0;
+      for (const s of filteredSessions) {
+        if (s.scoresByPlayer[player.id] === undefined) continue;
+        const useNew = isNewRulesSeason(getSeasonKey(s.played_date));
+        if (scoreSessionPoints(s, player.id, useNew).place === 1) wins++;
+      }
 
-        const commonLeague =
-          played > 0
-            ? (() => {
-                const counts: Record<string, number> = {};
-                scores.forEach((sc) => {
-                  const name = getLeagueForScore(sc.score).name;
-                  counts[name] = (counts[name] || 0) + 1;
-                });
-                return Object.entries(counts).sort((a, b) => b[1] - a[1])[0][0];
-              })()
-            : '-';
+      const commonLeague =
+        played > 0
+          ? (() => {
+              const counts: Record<string, number> = {};
+              scores.forEach((sc) => {
+                const name = getLeagueForScore(sc.score).name;
+                counts[name] = (counts[name] || 0) + 1;
+              });
+              return Object.entries(counts).sort((a, b) => b[1] - a[1])[0][0];
+            })()
+          : '-';
 
-        return {
-          player,
-          played,
-          avg,
-          best,
-          worst,
-          latest,
-          over550Count,
-          wins,
-          winRate: played > 0 ? (wins / played) * 100 : 0,
-          commonLeague,
-        };
-      })
-      .sort((a, b) => (a.avg ?? 9999) - (b.avg ?? 9999))
-      .map((row, i) => ({ ...row, rank: i + 1 }));
-  }, [players, filteredSessions]);
+      return {
+        player,
+        played,
+        avg,
+        best,
+        worst,
+        latest,
+        over550Count,
+        wins,
+        winRate: played > 0 ? (wins / played) * 100 : 0,
+        commonLeague,
+      };
+    });
+
+    const sorted = [...base].sort((a, b) => {
+      const dir = overallSortAsc ? 1 : -1;
+      const va = a[overallSortKey];
+      const vb = b[overallSortKey];
+      if (va === null && vb === null) return 0;
+      if (va === null) return 1;
+      if (vb === null) return -1;
+      return (va - vb) * dir;
+    });
+
+    return sorted.map((row, i) => ({ ...row, rank: i + 1 }));
+  }, [players, filteredSessions, overallSortKey, overallSortAsc]);
 
   // Head-to-head matrix across filtered sessions
   const headToHead = useMemo(() => {
@@ -726,6 +892,8 @@ export default function LowballDashboard() {
       }
     }
 
+    const dnpPlayers = players.filter((p) => session.scoresByPlayer[p.id] === undefined);
+
     return {
       session,
       seasonLabel: formatSeasonLabel(seasonKey),
@@ -735,6 +903,7 @@ export default function LowballDashboard() {
       sessionIndex: safeIdx,
       totalSessions: analytics.sessions.length,
       participants,
+      dnpPlayers,
       firstPlace,
       secondPlace,
       thirdPlace,
@@ -770,6 +939,24 @@ export default function LowballDashboard() {
     setHiddenPlayers((prev) => ({ ...prev, [playerName]: !prev[playerName] }));
   }
 
+  function handleTouchStart(e: React.TouchEvent) {
+    touchStartX.current = e.touches[0].clientX;
+  }
+
+  function handleTouchEnd(e: React.TouchEvent) {
+    if (touchStartX.current === null || analytics.sessions.length === 0) return;
+    const dx = e.changedTouches[0].clientX - touchStartX.current;
+    touchStartX.current = null;
+    if (Math.abs(dx) < 50) return;
+    if (dx > 0) {
+      // Swipe right -> previous game
+      setSelectedSessionIndex((i) => Math.max(0, i - 1));
+    } else {
+      // Swipe left -> next game
+      setSelectedSessionIndex((i) => Math.min(analytics.sessions.length - 1, i + 1));
+    }
+  }
+
   async function handleCopyRecap() {
     const latest = analytics.sessions[analytics.sessions.length - 1];
     if (!latest) return;
@@ -779,7 +966,11 @@ export default function LowballDashboard() {
 
     const participants = players
       .filter((p) => latest.scoresByPlayer[p.id] !== undefined)
-      .map((p) => ({ name: p.name, ...latest.scoresByPlayer[p.id] }))
+      .map((p) => {
+        const sc = latest.scoresByPlayer[p.id];
+        const ptInfo = scoreSessionPoints(latest, p.id, useNew);
+        return { name: p.name, ...sc, penalty: ptInfo.penalty };
+      })
       .sort((a, b) => a.score - b.score);
 
     const medals = ['🥇', '🥈', '🥉', '4️⃣'];
@@ -796,13 +987,13 @@ export default function LowballDashboard() {
       ...participants.map((p, i) => {
         const tier = getLeagueForScore(p.score).name;
         const lbText = p.lowballs > 0 ? ` • ${p.lowballs} LB` : '';
-        const penText = useNew && ENABLE_550_PENALTY && p.score >= DANGER_ZONE_SCORE ? ' • -1 pt (550+)' : '';
+        const penText = p.penalty < 0 ? ' • -1 pt (550+)' : '';
         return `${medals[i] || '•'} *${p.name}*: ${p.score} (${tier}${lbText}${penText})`;
       }),
       '',
       `📊 *Group Avg:* ${latest.groupAvg !== null ? latest.groupAvg.toFixed(1) : '-'}`,
       '',
-      `📋 *${formatSeasonLabel(seasonKey)} Standings (${useNew ? '4-2-1-0, -1 for 550+' : '3-1-0'}):*`,
+      `📋 *${formatSeasonLabel(seasonKey)} Standings (${useNew ? '4-2-1-0, -1 for 550+ last' : '3-1-0'}):*`,
       ...seasonRowsForRecap.map((st) => {
         const recStr = useNew
           ? `${st.wins}-${st.seconds}-${st.thirds}-${st.zeros}`
@@ -853,6 +1044,7 @@ export default function LowballDashboard() {
       }
       setShowAddModal(false);
       await fetchData();
+      showToast(`Deleted scores for ${formatDateUK(playedDate)}`);
       return;
     }
 
@@ -935,11 +1127,15 @@ export default function LowballDashboard() {
     setShowAddModal(false);
     setGameLabel('');
     await fetchData();
+    const count = toUpdate.length + toInsert.length;
+    showToast(
+      `Saved ${count} ${count === 1 ? 'score' : 'scores'} for ${formatDateUK(playedDate)}`
+    );
   }
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-slate-100 flex items-center justify-center text-slate-700 font-semibold">
+      <div className="min-h-screen bg-[#102624] flex items-center justify-center text-[#F2ECD9] font-bold tracking-wide text-lg">
         Loading Lowball Tracker...
       </div>
     );
@@ -949,50 +1145,117 @@ export default function LowballDashboard() {
   const activeSeasonSummary = seasonSummaries.find((m) => m.seasonKey === selectedSeason);
   const showFourPlaceRecord =
     selectedSeason === 'ALL' ? false : isNewRulesSeason(selectedSeason);
+  const isSelectedSeasonLive = selectedSeason === currentCalendarSeason;
+  const formDotColor: Record<1 | 2 | 3 | 4 | '4p', string> = {
+    1: 'bg-amber-400',
+    2: 'bg-slate-400',
+    3: 'bg-amber-700',
+    4: 'bg-[#0B1218] ring-1 ring-[#A7C4C8]/50',
+    '4p': 'bg-red-600',
+  };
 
   return (
-    <div className="min-h-screen bg-slate-100 text-slate-900 pb-12">
-      {/* Top Dark Slate Header */}
-      <header className="bg-slate-800 text-white shadow-md">
-        <div className="max-w-7xl mx-auto px-4 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-          <div className="flex items-center gap-3">
+    <div className="min-h-screen lowball-theme text-[#F2ECD9] pb-12">
+      {/* Lowball App Typography & Theme Helpers */}
+      <style>{`
+        @import url('https://fonts.googleapis.com/css2?family=Barlow+Condensed:ital,wght@0,700;0,800;0,900;1,700;1,800;1,900&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap');
+        .lowball-theme {
+          font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+          background: radial-gradient(ellipse at top, #183d39 0%, #102624 55%, #0b1a19 100%);
+        }
+        .font-lowball {
+          font-family: 'Barlow Condensed', system-ui, sans-serif;
+          letter-spacing: 0.02em;
+        }
+        .lowball-wordmark {
+          font-family: 'Barlow Condensed', system-ui, sans-serif;
+          font-style: italic;
+          font-weight: 900;
+          letter-spacing: 0.01em;
+          text-shadow: 0 2px 0 #0B1F2A;
+        }
+        .btn-lowball-mint {
+          background-color: #4ADE80;
+          color: #0D281D;
+          box-shadow: 0 3px 0 #1E7E46;
+        }
+        .btn-lowball-mint:hover {
+          background-color: #5EE691;
+        }
+        .btn-lowball-mint:active {
+          transform: translateY(1px);
+          box-shadow: 0 2px 0 #1E7E46;
+        }
+        .btn-lowball-sky {
+          background-color: #8FD3F4;
+          color: #0E2533;
+          box-shadow: 0 3px 0 #3C86A8;
+        }
+        .btn-lowball-sky:hover {
+          background-color: #A6DDF7;
+        }
+      `}</style>
+
+      {/* Inline Toast Notification */}
+      {toastMessage && (
+        <div className="fixed bottom-5 right-5 z-50 bg-[#112830] text-[#F2ECD9] text-xs sm:text-sm font-bold px-4 py-2.5 rounded-xl shadow-xl border-2 border-[#4ADE80] flex items-center gap-2">
+          <Check className="w-4 h-4 text-emerald-400 shrink-0" />
+          <span>{toastMessage}</span>
+        </div>
+      )}
+
+      {/* Top Lowball App Header (Compact on mobile) */}
+      <header className="bg-[#112830] border-b border-[#F8D258]/30 text-[#F2ECD9] shadow-lg">
+        <div className="max-w-7xl mx-auto px-3 sm:px-4 py-3 sm:py-4 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
             <img
               src="/guff.jpeg"
               alt="Lowball Tracker"
-              className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl object-cover border border-slate-600 shadow-sm shrink-0"
+              className="w-9 h-9 sm:w-12 sm:h-12 rounded-xl object-cover border-2 border-[#F8D258]/80 shadow-md shrink-0"
             />
-            <div>
-              <h1 className="text-xl sm:text-2xl font-bold tracking-tight leading-tight">
-                Lowball Tracker
+            <div className="min-w-0">
+              <h1 className="lowball-wordmark text-2xl sm:text-3xl leading-none truncate uppercase">
+                <span className="text-[#F2ECD9]">LOW</span>
+                <span className="text-[#F8D258]">BALL</span>
+                <span className="text-[#8FD3F4] ml-1.5 text-xl sm:text-2xl">TRACKER</span>
               </h1>
-              <p className="text-xs sm:text-sm text-slate-300">
+              <p className="hidden sm:block text-xs text-[#A7C4C8] font-medium mt-0.5">
                 Seasons, Podiums, Trophy Cabinet &amp; Profiles
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             {analytics.sessions.length > 0 && (
               <button
                 onClick={handleCopyRecap}
-                className="bg-slate-700 hover:bg-slate-600 text-white text-sm font-semibold px-3.5 py-2 rounded-lg flex items-center gap-2 border border-slate-600 transition cursor-pointer"
+                aria-label="Copy WhatsApp Recap"
+                title="Copy WhatsApp Recap"
+                className="btn-lowball-sky text-xs sm:text-sm font-extrabold px-2.5 sm:px-3.5 py-2 rounded-xl flex items-center gap-2 transition cursor-pointer"
               >
-                {copiedRecap ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
-                {copiedRecap ? 'Copied!' : 'WhatsApp Recap'}
+                {copiedRecap ? (
+                  <Check className="w-4 h-4 text-[#0E2533]" />
+                ) : (
+                  <Copy className="w-4 h-4" />
+                )}
+                <span className="hidden sm:inline">
+                  {copiedRecap ? 'Copied!' : 'WhatsApp Recap'}
+                </span>
               </button>
             )}
             <button
               onClick={() => openModalForDate(new Date().toISOString().split('T')[0], 'upsert')}
-              className="bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold px-4 py-2 rounded-lg flex items-center gap-2 shadow transition cursor-pointer"
+              className="btn-lowball-mint text-xs sm:text-sm font-extrabold px-3 sm:px-4 py-2 rounded-xl flex items-center gap-1.5 sm:gap-2 transition cursor-pointer"
             >
               <PlusCircle className="w-4 h-4" />
-              Log / Edit
+              <span className="sm:hidden">Log</span>
+              <span className="hidden sm:inline">Log / Edit</span>
             </button>
           </div>
         </div>
 
         {/* Navigation Tabs */}
-        <div className="max-w-7xl mx-auto px-4 flex gap-1.5 sm:gap-2 border-t border-slate-700 pt-2 overflow-x-auto">
+        <div className="max-w-7xl mx-auto px-3 sm:px-4 flex gap-1.5 sm:gap-2 border-t border-[#224552] pt-2 pb-2 overflow-x-auto">
           {[
             { id: 'today', label: "Today's Scores", shortLabel: 'Today', icon: Flame },
             { id: 'overview', label: 'Leaderboard & Overview', shortLabel: 'Leaderboard', icon: Trophy },
@@ -1005,10 +1268,10 @@ export default function LowballDashboard() {
               <button
                 key={tab.id}
                 onClick={() => setActiveTab(tab.id as 'overview' | 'today' | 'profile' | 'log')}
-                className={`px-3 sm:px-4 py-2.5 text-xs sm:text-sm font-semibold rounded-t-lg flex items-center gap-1.5 sm:gap-2 transition whitespace-nowrap cursor-pointer ${
+                className={`px-3 sm:px-4 py-1.5 sm:py-2 text-xs sm:text-sm font-bold rounded-xl flex items-center gap-1.5 sm:gap-2 transition whitespace-nowrap cursor-pointer ${
                   isActive
-                    ? 'bg-slate-100 text-slate-900'
-                    : 'text-slate-300 hover:text-white hover:bg-slate-700/60'
+                    ? 'bg-[#F8D258] text-[#112636] shadow-sm'
+                    : 'text-[#B6CDD1] hover:text-[#F2ECD9] hover:bg-[#1A3B48]'
                 }`}
               >
                 <Icon className="w-4 h-4 shrink-0" />
@@ -1020,18 +1283,18 @@ export default function LowballDashboard() {
         </div>
       </header>
 
-      <main className="max-w-7xl mx-auto px-4 pt-6 space-y-6">
+      <main className="max-w-7xl mx-auto px-3 sm:px-4 pt-5 sm:pt-6 space-y-6">
         {/* ================= TAB 1: LEADERBOARD & OVERVIEW ================= */}
         {activeTab === 'overview' && (
           <>
-            {/* Season Selector Bar */}
-            <div className="bg-white rounded-xl shadow-sm border border-slate-200 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            {/* Season Selector Bar with Live Dot */}
+            <div className="bg-[#173342] rounded-2xl shadow-lg border border-[#264E5E] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2.5 flex-wrap">
-                <span className="text-xs font-bold uppercase text-slate-500">Season:</span>
+                <span className="text-xs font-bold uppercase text-[#8FB0BA]">Season:</span>
                 <select
                   value={selectedSeason}
                   onChange={(e) => setSelectedSeason(e.target.value)}
-                  className="border border-slate-300 rounded-lg px-3 py-1.5 text-sm font-bold bg-slate-50 text-slate-900"
+                  className="border border-[#2E5E70] rounded-xl px-3 py-1.5 text-sm font-bold bg-[#112633] text-[#F2ECD9]"
                 >
                   <option value="ALL">All-Time Archive</option>
                   {availableSeasons.map((sk) => (
@@ -1040,119 +1303,246 @@ export default function LowballDashboard() {
                     </option>
                   ))}
                 </select>
+                {isSelectedSeasonLive && (
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-700 bg-[#4ADE80]/15 border border-[#4ADE80]/40 px-2 py-0.5 rounded-full text-[#4ADE80]">
+                    <span className="w-2 h-2 rounded-full bg-[#4ADE80] animate-pulse" />
+                    Live
+                  </span>
+                )}
               </div>
 
-              <div className="text-xs font-semibold text-slate-500">
+              <div className="text-xs font-semibold text-[#8FB0BA]">
                 {ENABLE_550_PENALTY
-                  ? '550+ Penalty Active (-1 pt from Season 2)'
+                  ? '550+ last-place penalty: -1 pt (Season 2+)'
                   : '550+ Penalty Disabled'}
               </div>
             </div>
 
             {/* Swapped Layout: Season Standings FIRST (top on mobile, left on desktop) */}
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-              <div className="lg:col-span-5 bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
-                <div className="bg-slate-800 text-white px-4 py-3 font-bold text-sm tracking-wide flex items-center justify-between">
+              <div className="lg:col-span-4 bg-[#173342] rounded-2xl shadow-lg border border-[#264E5E] overflow-hidden">
+                <div className="bg-[#112633] text-[#F2ECD9] font-lowball uppercase text-base sm:text-lg px-4 py-2.5 font-extrabold tracking-wide border-b border-[#264E5E] flex items-center justify-between gap-2">
                   <span>SEASON STANDINGS</span>
-                  <span className="text-xs text-amber-300 font-semibold">
-                    {selectedSeason === 'ALL'
-                      ? 'All-Time'
-                      : isNewRulesSeason(selectedSeason)
-                      ? '4-2-1-0 (-1)'
-                      : '3-1-0'}
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs text-amber-300 font-semibold">
+                      {selectedSeason === 'ALL'
+                        ? 'All-Time'
+                        : isNewRulesSeason(selectedSeason)
+                        ? '4-2-1-0 (-1)'
+                        : '3-1-0'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowStandingsInfo((v) => !v)}
+                      aria-label="Icon key"
+                      title="What the icons mean"
+                      className="text-slate-300 hover:text-white transition cursor-pointer"
+                    >
+                      <Info className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+                {showStandingsInfo && (
+                  <div className="bg-[#122B37] border-b border-[#264E5E] px-4 py-2.5 text-xs text-[#DCE9EC] flex flex-wrap items-center gap-x-4 gap-y-1.5">
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="w-2.5 h-2.5 rounded-full bg-amber-400" />
+                      1st
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="w-2.5 h-2.5 rounded-full bg-slate-400" />
+                      2nd
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="w-2.5 h-2.5 rounded-full bg-amber-700" />
+                      3rd
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="w-2.5 h-2.5 rounded-full bg-[#0B1218] ring-1 ring-[#A7C4C8]/50" />
+                      4th
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="w-2.5 h-2.5 rounded-full bg-red-600" />
+                      4th (550+ / -1 pt)
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <Flame className="w-3 h-3 text-amber-600" />
+                      Win streak
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <Crown className="w-3 h-3 text-amber-400 fill-amber-400" />
+                      Reigning champ
+                    </span>
+                  </div>
+                )}
+                {filteredSessions.length === 0 ? (
+                  <div className="p-8 text-center">
+                    <div className="text-sm font-bold text-[#F2ECD9]">
+                      {selectedSeason === '2027-01'
+                        ? 'Starts 1 Jan 2027 • First match sets the pace'
+                        : 'No matches logged in this season yet'}
+                    </div>
+                    <p className="text-xs text-[#A7C4C8] mt-1">
+                      Standings will populate automatically once the first score is saved.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-sm">
+                      <thead className="bg-[#1D4052] text-[#A7C4C8] text-[11px] font-bold uppercase tracking-wider">
+                        <tr>
+                          <th className="px-2.5 py-2.5 text-center">#</th>
+                          <th className="px-2.5 py-2.5 text-left">Player</th>
+                          <th className="px-2.5 py-2.5 text-center">Pts</th>
+                          <th className="px-2.5 py-2.5 text-center">
+                            {showFourPlaceRecord ? '1-2-3-4' : 'W-2nd-0'}
+                          </th>
+                          <th className="px-2.5 py-2.5 text-center">Pts/G</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#244A59]">
+                        {seasonTableRows.map((row, idx) => {
+                          const played = row.wins + row.seconds + row.thirds + row.zeros;
+                          const isLeader = idx === 0 && played > 0;
+                          const isLast =
+                            idx === seasonTableRows.length - 1 &&
+                            played > 0 &&
+                            seasonTableRows.length >= 4;
+                          const isReigningChamp = completedHonours.reigningChampIds.has(
+                            row.player.id
+                          );
+                          return (
+                            <tr
+                              key={row.player.id}
+                              className={
+                                isLeader
+                                  ? 'bg-[#4ADE80]/15 font-semibold'
+                                  : isLast
+                                  ? 'bg-[#FF6B6B]/15'
+                                  : ''
+                              }
+                            >
+                              <td className="px-2.5 py-3 text-center font-bold">
+                                {row.rankIndex + 1}
+                              </td>
+                              <td className="px-2.5 py-2.5 font-bold">
+                                <div className="flex items-center gap-2">
+                                  <div className="relative shrink-0">
+                                    <img
+                                      src={getPlayerAvatar(row.player.name)}
+                                      alt={row.player.name}
+                                      className="w-8 h-8 rounded-full object-cover object-top border bg-slate-100"
+                                      style={{ borderColor: row.player.color_hex }}
+                                    />
+                                    {isReigningChamp && (
+                                      <Crown className="w-3.5 h-3.5 text-amber-400 fill-amber-400 absolute -top-2 left-1/2 -translate-x-1/2 drop-shadow" />
+                                    )}
+                                  </div>
+                                  <div className="min-w-0">
+                                    <div className="flex items-center gap-1.5">
+                                      <span className="truncate">{row.player.name}</span>
+                                      {row.winStreak >= 2 && (
+                                        <span
+                                          title={`${row.winStreak} wins in a row`}
+                                          className="inline-flex items-center gap-0.5 text-[10px] font-black bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded-full"
+                                        >
+                                          <Flame className="w-2.5 h-2.5 text-amber-600" />
+                                          {row.winStreak}
+                                        </span>
+                                      )}
+                                    </div>
+                                    {row.recentForm.length > 0 && (
+                                      <div
+                                        className="flex items-center gap-1 mt-0.5"
+                                        title="Last 5 finishes (gold=1st, silver=2nd, bronze=3rd, black=4th, red=4th 550+)"
+                                      >
+                                        {row.recentForm.map((pos, fIdx) => (
+                                          <span
+                                            key={fIdx}
+                                            className={`w-1.5 h-1.5 rounded-full ${formDotColor[pos]}`}
+                                          />
+                                        ))}
+                                      </div>
+                                    )}
+                                  </div>
+                                </div>
+                              </td>
+                              <td className="px-2.5 py-3 text-center font-extrabold text-base tabular-nums">
+                                {row.pts}
+                              </td>
+                              <td className="px-2.5 py-3 text-center font-mono text-xs whitespace-nowrap">
+                                {showFourPlaceRecord ? (
+                                  <>
+                                    <span className="text-[#4ADE80] font-bold">{row.wins}</span>-
+                                    <span className="text-[#8FD3F4] font-bold">{row.seconds}</span>-
+                                    <span className="text-[#F8D258] font-bold">{row.thirds}</span>-
+                                    <span className="text-[#FF6B6B] font-bold">{row.zeros}</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <span className="text-[#4ADE80] font-bold">{row.wins}</span>-
+                                    <span className="text-[#CBD5E1] font-bold">{row.seconds}</span>-
+                                    <span className="text-[#FF6B6B] font-bold">
+                                      {row.zeros + row.thirds}
+                                    </span>
+                                  </>
+                                )}
+                              </td>
+                              <td className="px-2.5 py-3 text-center tabular-nums">
+                                {played > 0 ? (row.pts / played).toFixed(2) : '-'}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+
+              {/* Overall Standings Ranked with Sortable Headers */}
+              <div className="lg:col-span-8 bg-[#173342] rounded-2xl shadow-lg border border-[#264E5E] overflow-hidden">
+                <div className="bg-[#112633] text-[#F2ECD9] font-lowball uppercase text-base sm:text-lg px-4 py-2.5 font-extrabold tracking-wide border-b border-[#264E5E] flex items-center justify-between gap-2">
+                  <span>OVERALL STANDINGS</span>
+                  <span className="text-[11px] font-medium text-slate-300">
+                    Tap column headers to sort
                   </span>
                 </div>
                 <div className="overflow-x-auto">
-                  <table className="w-full text-sm">
-                    <thead className="bg-slate-700 text-white text-xs uppercase">
-                      <tr>
-                        <th className="px-3 py-2.5 text-center">#</th>
-                        <th className="px-3 py-2.5 text-left">Player</th>
-                        <th className="px-3 py-2.5 text-center">Pts</th>
-                        <th className="px-3 py-2.5 text-center">
-                          {showFourPlaceRecord ? '1st-2nd-3rd-4th' : 'W-2nd-0'}
-                        </th>
-                        <th className="px-3 py-2.5 text-center">Pts/G</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-200">
-                      {seasonTableRows.map((row, idx) => {
-                        const played = row.wins + row.seconds + row.thirds + row.zeros;
-                        const isReigningChamp = completedHonours.reigningChampIds.has(row.player.id);
-                        return (
-                          <tr
-                            key={row.player.id}
-                            className={idx === 0 && played > 0 ? 'bg-emerald-50/80 font-semibold' : ''}
-                          >
-                            <td className="px-3 py-3 text-center font-bold">{row.rankIndex + 1}</td>
-                            <td className="px-3 py-2.5 font-bold">
-                              <div className="flex items-center gap-2">
-                                <div className="relative shrink-0">
-                                  <img
-                                    src={getPlayerAvatar(row.player.name)}
-                                    alt={row.player.name}
-                                    className="w-8 h-8 rounded-full object-cover object-top border bg-slate-100"
-                                    style={{ borderColor: row.player.color_hex }}
-                                  />
-                                  {isReigningChamp && (
-                                    <Crown className="w-3.5 h-3.5 text-amber-400 fill-amber-400 absolute -top-2 left-1/2 -translate-x-1/2 drop-shadow" />
-                                  )}
-                                </div>
-                                <span>{row.player.name}</span>
-                              </div>
-                            </td>
-                            <td className="px-3 py-3 text-center font-extrabold text-base tabular-nums">
-                              {row.pts}
-                            </td>
-                            <td className="px-3 py-3 text-center font-mono text-xs whitespace-nowrap">
-                              {showFourPlaceRecord ? (
-                                <>
-                                  <span className="text-emerald-700 font-bold">{row.wins}</span>-
-                                  <span className="text-sky-700 font-bold">{row.seconds}</span>-
-                                  <span className="text-amber-700 font-bold">{row.thirds}</span>-
-                                  <span className="text-red-600 font-bold">{row.zeros}</span>
-                                </>
-                              ) : (
-                                <>
-                                  <span className="text-emerald-700 font-bold">{row.wins}</span>-
-                                  <span className="text-slate-600 font-bold">{row.seconds}</span>-
-                                  <span className="text-red-600 font-bold">{row.zeros + row.thirds}</span>
-                                </>
-                              )}
-                            </td>
-                            <td className="px-3 py-3 text-center">
-                              {played > 0 ? (row.pts / played).toFixed(2) : '-'}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              {/* Overall Standings Ranked by Average Score */}
-              <div className="lg:col-span-7 bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
-                <div className="bg-slate-800 text-white px-4 py-3 font-bold text-sm tracking-wide">
-                  OVERALL STANDINGS (LOWER AVG IS BETTER)
-                </div>
-                <div className="overflow-x-auto">
                   <table className="w-full text-sm text-left">
-                    <thead className="bg-slate-700 text-white text-xs uppercase">
+                    <thead className="bg-[#1D4052] text-[#A7C4C8] text-[11px] font-bold uppercase tracking-wider">
                       <tr>
-                        <th className="px-3 py-2.5 text-center">Rank</th>
-                        <th className="px-3 py-2.5">Player</th>
-                        <th className="px-3 py-2.5 text-center">Played</th>
-                        <th className="px-3 py-2.5 text-center">Avg</th>
-                        <th className="px-3 py-2.5 text-center">Best</th>
-                        <th className="px-3 py-2.5 text-center">Worst</th>
-                        <th className="px-3 py-2.5 text-center">550+</th>
-                        <th className="px-3 py-2.5 text-center">Wins</th>
-                        <th className="px-3 py-2.5 text-center">League</th>
-                        <th className="px-3 py-2.5 text-center">Latest</th>
+                        <th className="px-2 py-2.5 text-center">#</th>
+                        <th className="px-2 py-2.5">Player</th>
+                        {(
+                          [
+                            ['played', 'GP'],
+                            ['avg', 'Avg'],
+                            ['best', 'Best'],
+                            ['worst', 'Worst'],
+                            ['over550Count', '550+'],
+                            ['wins', 'Wins'],
+                          ] as Array<[OverallSortKey, string]>
+                        ).map(([key, label]) => (
+                          <th
+                            key={key}
+                            onClick={() => handleOverallSort(key)}
+                            className="px-2 py-2.5 text-center cursor-pointer select-none hover:bg-[#275166] transition whitespace-nowrap"
+                          >
+                            <span className="inline-flex items-center justify-center gap-0.5">
+                              {label}
+                              <ArrowUpDown
+                                className={`w-3 h-3 ${
+                                  overallSortKey === key ? 'text-amber-300' : 'opacity-40'
+                                }`}
+                              />
+                            </span>
+                          </th>
+                        ))}
+                        <th className="px-2 py-2.5 text-center">League</th>
+                        <th className="px-2 py-2.5 text-center">Latest</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-200">
+                    <tbody className="divide-y divide-[#244A59]">
                       {overallTableRows.map((st, idx) => {
                         const isReigningChamp = completedHonours.reigningChampIds.has(st.player.id);
                         return (
@@ -1162,12 +1552,12 @@ export default function LowballDashboard() {
                               setSelectedPlayerId(st.player.id);
                               setActiveTab('profile');
                             }}
-                            className={`cursor-pointer hover:bg-blue-50/70 transition ${
-                              idx === 0 && st.played > 0 ? 'bg-emerald-50/80 font-semibold' : ''
+                            className={`cursor-pointer hover:bg-[#1E4356] transition ${
+                              idx === 0 && st.played > 0 ? 'bg-[#4ADE80]/15 font-semibold' : ''
                             }`}
                           >
-                            <td className="px-3 py-3 text-center font-bold">{st.rank}</td>
-                            <td className="px-3 py-2.5 font-bold">
+                            <td className="px-2 py-3 text-center font-bold">{st.rank}</td>
+                            <td className="px-2 py-2.5 font-bold whitespace-nowrap">
                               <div className="flex items-center gap-2">
                                 <div className="relative shrink-0">
                                   <img
@@ -1183,18 +1573,20 @@ export default function LowballDashboard() {
                                 <span>{st.player.name}</span>
                               </div>
                             </td>
-                            <td className="px-3 py-3 text-center">{st.played}</td>
-                            <td className="px-3 py-3 text-center font-bold">
+                            <td className="px-2 py-3 text-center tabular-nums">{st.played}</td>
+                            <td className="px-2 py-3 text-center font-bold tabular-nums">
                               {st.avg !== null ? st.avg.toFixed(1) : '-'}
                             </td>
-                            <td className="px-3 py-3 text-center">{st.best ?? '-'}</td>
-                            <td className="px-3 py-3 text-center">{st.worst ?? '-'}</td>
-                            <td className="px-3 py-3 text-center font-bold text-red-600 tabular-nums">
+                            <td className="px-2 py-3 text-center tabular-nums">{st.best ?? '-'}</td>
+                            <td className="px-2 py-3 text-center tabular-nums">{st.worst ?? '-'}</td>
+                            <td className="px-2 py-3 text-center font-bold text-[#FF6B6B] tabular-nums">
                               {st.over550Count}
                             </td>
-                            <td className="px-3 py-3 text-center">{st.wins}</td>
-                            <td className="px-3 py-3 text-center text-xs">{st.commonLeague}</td>
-                            <td className="px-3 py-3 text-center font-semibold">{st.latest ?? '-'}</td>
+                            <td className="px-2 py-3 text-center tabular-nums">{st.wins}</td>
+                            <td className="px-2 py-3 text-center text-xs whitespace-nowrap">{st.commonLeague}</td>
+                            <td className="px-2 py-3 text-center font-semibold tabular-nums">
+                              {st.latest ?? '-'}
+                            </td>
                           </tr>
                         );
                       })}
@@ -1205,38 +1597,63 @@ export default function LowballDashboard() {
             </div>
 
             {/* Trophy Cabinet & Season Awards */}
-            <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
-              <div className="bg-slate-800 text-white px-4 py-3 font-bold text-sm tracking-wide">
-                TROPHY CABINET &amp; SEASON HONOURS
+            <div className="bg-[#173342] rounded-2xl shadow-lg border border-[#264E5E] overflow-hidden">
+              <div className="bg-[#112633] text-[#F2ECD9] font-lowball uppercase text-base sm:text-lg px-4 py-2.5 font-extrabold tracking-wide border-b border-[#264E5E] flex items-center justify-between gap-2">
+                <span>TROPHY CABINET &amp; SEASON HONOURS</span>
+                <button
+                  type="button"
+                  onClick={() => setShowTrophyInfo((v) => !v)}
+                  aria-label="Trophy cabinet key"
+                  title="What the trophy cabinet icons mean"
+                  className="text-slate-300 hover:text-white transition cursor-pointer"
+                >
+                  <Info className="w-4 h-4" />
+                </button>
               </div>
+              {showTrophyInfo && (
+                <div className="bg-[#122B37] border-b border-[#264E5E] px-4 py-2.5 text-xs text-[#DCE9EC] flex flex-wrap items-center gap-x-4 gap-y-1.5">
+                  <span className="inline-flex items-center gap-1.5">
+                    <img src="/trophy.png" alt="Trophy" className="w-4 h-5 object-contain" />
+                    <span><strong>Titles:</strong> 1st place in a completed season</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <img src="/spoon.png" alt="Spoon" className="w-3.5 h-4 object-contain" />
+                    <span><strong>Spoons:</strong> Last place in a completed season</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <GuffText prefix="UTTER" size="xs" />
+                    <span>Last place finish in a completed season</span>
+                  </span>
+                </div>
+              )}
               <div className="p-4 grid grid-cols-1 lg:grid-cols-12 gap-4">
                 <div className="lg:col-span-7 grid grid-cols-2 sm:grid-cols-4 gap-3">
                   {players.map((p) => (
                     <div
                       key={p.id}
-                      className="rounded-xl border border-slate-200 p-3 flex flex-col items-center text-center bg-slate-50/70"
+                      className="rounded-xl border border-[#264E5E] bg-[#122B37] p-3 flex flex-col items-center text-center bg-[#122B37] border-[#264E5E]"
                     >
-                      <div className="text-xs font-extrabold text-slate-900 mb-2">{p.name}</div>
+                      <div className="text-xs font-extrabold text-[#F2ECD9] mb-2">{p.name}</div>
                       <div className="flex items-center gap-2.5 mb-2">
                         <div className="flex items-center gap-0.5" title="Season titles">
                           <img src="/trophy.png" alt="Trophy" className="w-6 h-7 object-contain" />
-                          <span className="text-sm font-black text-amber-700">
+                          <span className="text-sm font-black text-[#F8D258]">
                             {completedHonours.trophyCounts[p.id] || 0}
                           </span>
                         </div>
                         <div className="flex items-center gap-0.5" title="Wooden spoons">
                           <img src="/spoon.png" alt="Spoon" className="w-5 h-6 object-contain" />
-                          <span className="text-sm font-black text-slate-600">
+                          <span className="text-sm font-black text-[#A7C4C8]">
                             {completedHonours.spoonCounts[p.id] || 0}
                           </span>
                         </div>
                       </div>
                       <div
-                        className="flex items-center gap-1 pt-1.5 border-t border-slate-200/80 w-full justify-center"
+                        className="flex items-center gap-1 pt-1.5 border-t border-[#244A59]/80 w-full justify-center"
                         title="Utter Guff finishes (last in season)"
                       >
                         <GuffText prefix="UTTER" size="xs" />
-                        <span className="text-xs font-black text-slate-800">
+                        <span className="text-xs font-black text-[#F2ECD9]">
                           {completedHonours.utterGuffCounts[p.id] || 0}
                         </span>
                       </div>
@@ -1245,79 +1662,107 @@ export default function LowballDashboard() {
                 </div>
 
                 {activeSeasonSummary && (
-                  <div className="lg:col-span-5 rounded-xl border border-slate-200 p-3.5 bg-slate-50/60 space-y-1.5 text-xs">
-                    <div className="font-extrabold text-slate-900 text-sm mb-2">
+                  <div className="lg:col-span-5 rounded-xl border border-[#264E5E] bg-[#122B37] p-3.5 bg-[#122B37] border-[#264E5E] space-y-2 text-xs">
+                    <div className="font-extrabold text-[#F8D258] text-sm mb-1.5">
                       {activeSeasonSummary.label} Awards
                     </div>
-                    <div>
-                      <span className="font-bold text-slate-600">Most Lowballs:</span>{' '}
-                      {activeSeasonSummary.mostLowballs
-                        ? `${activeSeasonSummary.mostLowballs.holders.join(', ')} (${activeSeasonSummary.mostLowballs.value})`
-                        : '-'}
+                    <div className="flex items-center justify-between gap-2 border-b border-[#244A59]/70 pb-1.5">
+                      <span className="inline-flex items-center gap-1.5 font-bold text-[#A7C4C8]">
+                        <Target className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                        Most Lowballs
+                      </span>
+                      <span className="font-bold text-[#F2ECD9] text-right">
+                        {activeSeasonSummary.mostLowballs
+                          ? `${activeSeasonSummary.mostLowballs.holders.join(', ')} (${activeSeasonSummary.mostLowballs.value})`
+                          : '-'}
+                      </span>
                     </div>
-                    <div>
-                      <span className="font-bold text-slate-600">Corker (Lowest Score):</span>{' '}
-                      {activeSeasonSummary.corker
-                        ? `${activeSeasonSummary.corker.holders.join(', ')} (${activeSeasonSummary.corker.value})`
-                        : '-'}
+                    <div className="flex items-center justify-between gap-2 border-b border-[#244A59]/70 pb-1.5">
+                      <span className="inline-flex items-center gap-1.5 font-bold text-[#A7C4C8]">
+                        <Zap className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                        Corker (Lowest)
+                      </span>
+                      <span className="font-bold text-[#F2ECD9] text-right">
+                        {activeSeasonSummary.corker
+                          ? `${activeSeasonSummary.corker.holders.join(', ')} (${activeSeasonSummary.corker.value})`
+                          : '-'}
+                      </span>
                     </div>
-                    <div>
-                      <span className="font-bold text-slate-600">Shocker (Highest Score):</span>{' '}
-                      {activeSeasonSummary.shocker
-                        ? `${activeSeasonSummary.shocker.holders.join(', ')} (${activeSeasonSummary.shocker.value})`
-                        : '-'}
+                    <div className="flex items-center justify-between gap-2 border-b border-[#244A59]/70 pb-1.5">
+                      <span className="inline-flex items-center gap-1.5 font-bold text-[#A7C4C8]">
+                        <AlertTriangle className="w-3.5 h-3.5 text-red-500 shrink-0" />
+                        Shocker (Highest)
+                      </span>
+                      <span className="font-bold text-[#F2ECD9] text-right">
+                        {activeSeasonSummary.shocker
+                          ? `${activeSeasonSummary.shocker.holders.join(', ')} (${activeSeasonSummary.shocker.value})`
+                          : '-'}
+                      </span>
                     </div>
-                    <div>
-                      <span className="font-bold text-slate-600">Most Consistent:</span>{' '}
-                      {activeSeasonSummary.mostConsistent
-                        ? activeSeasonSummary.mostConsistent.name
-                        : '-'}
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 font-bold text-[#A7C4C8]">
+                        <Activity className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                        Most Consistent
+                      </span>
+                      <span className="font-bold text-[#F2ECD9] text-right">
+                        {activeSeasonSummary.mostConsistent
+                          ? activeSeasonSummary.mostConsistent.name
+                          : '-'}
+                      </span>
                     </div>
                   </div>
                 )}
               </div>
             </div>
 
-            {/* Group Daily Score Progression Chart */}
-            <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4 sm:p-6">
-              <div className="mb-4">
-                <h2 className="font-bold text-slate-900 text-base sm:text-lg">
-                  Daily Score Progression (All Players)
-                </h2>
-                <p className="text-xs text-slate-500">
-                  Click a player name in the legend to show/hide
-                </p>
+            {/* Group Daily Score Progression Chart (Filtered by Season Dropdown + Custom Tooltip) */}
+            <div className="bg-[#173342] rounded-2xl shadow-lg border border-[#264E5E] p-4 sm:p-6">
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="font-bold text-[#F2ECD9] font-lowball uppercase text-xl sm:text-2xl tracking-wide">
+                    Daily Score Progression ({formatSeasonLabel(selectedSeason)})
+                  </h2>
+                  <p className="text-xs text-[#A7C4C8]">
+                    Click a player name in the legend to show/hide
+                  </p>
+                </div>
               </div>
-              <div className="h-80 sm:h-96 w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <LineChart data={analytics.chartData} margin={{ top: 10, right: 20, left: 0, bottom: 20 }}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
-                    <XAxis dataKey="label" tick={{ fontSize: 11 }} angle={-35} textAnchor="end" height={55} />
-                    <YAxis domain={[0, 700]} tick={{ fontSize: 11 }} />
-                    <Tooltip />
-                    <Legend
-                      verticalAlign="top"
-                      height={36}
-                      wrapperStyle={{ cursor: 'pointer' }}
-                      onClick={(e) => {
-                        if (e && e.value) togglePlayerLine(String(e.value));
-                      }}
-                    />
-                    {players.map((p) => (
-                      <Line
-                        key={p.id}
-                        type="linear"
-                        dataKey={p.name}
-                        stroke={p.color_hex}
-                        strokeWidth={2.5}
-                        dot={{ r: 4 }}
-                        hide={!!hiddenPlayers[p.name]}
-                        connectNulls
+              {filteredChartData.length === 0 ? (
+                <div className="h-56 flex items-center justify-center text-sm font-semibold text-slate-400 border-2 border-dashed border-[#264E5E] rounded-xl">
+                  No scores plotted for this season yet.
+                </div>
+              ) : (
+                <div className="h-80 sm:h-96 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <LineChart data={filteredChartData} margin={{ top: 10, right: 20, left: 0, bottom: 20 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#244A59" />
+                      <XAxis dataKey="label" tick={{ fontSize: 11, fill: "#A7C4C8" }} angle={-35} textAnchor="end" height={55} />
+                      <YAxis domain={[0, 700]} tick={{ fontSize: 11, fill: "#A7C4C8" }} />
+                      <Tooltip content={<CustomScoreTooltip />} />
+                      <Legend
+                        verticalAlign="top"
+                        height={36}
+                        wrapperStyle={{ cursor: 'pointer' }}
+                        onClick={(e) => {
+                          if (e && e.value) togglePlayerLine(String(e.value));
+                        }}
                       />
-                    ))}
-                  </LineChart>
-                </ResponsiveContainer>
-              </div>
+                      {players.map((p) => (
+                        <Line
+                          key={p.id}
+                          type="linear"
+                          dataKey={p.name}
+                          stroke={p.color_hex}
+                          strokeWidth={2.5}
+                          dot={{ r: 4 }}
+                          hide={!!hiddenPlayers[p.name]}
+                          connectNulls
+                        />
+                      ))}
+                    </LineChart>
+                  </ResponsiveContainer>
+                </div>
+              )}
             </div>
           </>
         )}
@@ -1326,18 +1771,22 @@ export default function LowballDashboard() {
         {activeTab === 'today' && (
           <div className="space-y-6 max-w-3xl mx-auto">
             {!dailyRecap ? (
-              <div className="bg-white rounded-xl border border-slate-200 p-10 text-center text-slate-500 font-semibold">
+              <div className="bg-[#173342] rounded-2xl border border-[#264E5E] p-10 text-center text-[#A7C4C8] font-semibold">
                 No games logged yet. Tap &ldquo;Log / Edit&rdquo; to add your first match!
               </div>
             ) : (
               <>
-                {/* Date Stepper + Animated Podium Card */}
-                <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
-                  <div className="bg-slate-800 text-white px-3 sm:px-5 py-3 flex items-center justify-between gap-2">
+                {/* Date Stepper + Animated Podium Card (Swipe & Arrow Key Enabled) */}
+                <div
+                  className="bg-[#173342] rounded-2xl shadow-lg border border-[#264E5E] overflow-hidden"
+                  onTouchStart={handleTouchStart}
+                  onTouchEnd={handleTouchEnd}
+                >
+                  <div className="bg-[#112633] text-[#F2ECD9] px-3 sm:px-5 py-3 border-b border-[#264E5E] flex items-center justify-between gap-2">
                     <button
                       onClick={() => setSelectedSessionIndex((i) => Math.max(0, i - 1))}
                       disabled={dailyRecap.sessionIndex === 0}
-                      className="p-1.5 rounded-lg hover:bg-slate-700 disabled:opacity-30 disabled:cursor-not-allowed transition cursor-pointer"
+                      className="p-1.5 rounded-lg hover:bg-[#1F4252] disabled:opacity-30 disabled:cursor-not-allowed transition cursor-pointer"
                       aria-label="Previous game"
                     >
                       <ChevronLeft className="w-5 h-5" />
@@ -1359,7 +1808,7 @@ export default function LowballDashboard() {
                       {dailyRecap.sessionIndex < dailyRecap.totalSessions - 1 && (
                         <button
                           onClick={() => setSelectedSessionIndex(dailyRecap.totalSessions - 1)}
-                          className="mt-1.5 text-[11px] font-bold bg-emerald-600 hover:bg-emerald-500 text-white px-2.5 py-0.5 rounded-full transition cursor-pointer"
+                          className="mt-1.5 text-[11px] font-bold bg-[#4ADE80] hover:bg-[#5EE691] text-[#0D281D] font-extrabold px-2.5 py-0.5 rounded-full transition cursor-pointer"
                         >
                           Go to Today
                         </button>
@@ -1371,7 +1820,7 @@ export default function LowballDashboard() {
                         setSelectedSessionIndex((i) => Math.min(dailyRecap.totalSessions - 1, i + 1))
                       }
                       disabled={dailyRecap.sessionIndex >= dailyRecap.totalSessions - 1}
-                      className="p-1.5 rounded-lg hover:bg-slate-700 disabled:opacity-30 disabled:cursor-not-allowed transition cursor-pointer"
+                      className="p-1.5 rounded-lg hover:bg-[#1F4252] disabled:opacity-30 disabled:cursor-not-allowed transition cursor-pointer"
                       aria-label="Next game"
                     >
                       <ChevronRight className="w-5 h-5" />
@@ -1379,7 +1828,7 @@ export default function LowballDashboard() {
                   </div>
 
                   {/* Animated Podium Stage */}
-                  <div className="px-4 pt-8 pb-6 bg-gradient-to-b from-slate-50 to-white">
+                  <div className="px-4 pt-8 pb-6 bg-gradient-to-b from-[#132B38] to-[#173342]">
                     <div className="flex items-end justify-center gap-3 sm:gap-6 h-72 sm:h-80 max-w-md mx-auto">
                       {dailyRecap.secondPlace.length > 0 && (
                         <div className="flex-1 flex flex-col items-center justify-end h-full">
@@ -1402,15 +1851,15 @@ export default function LowballDashboard() {
                                 </div>
                               ))}
                             </div>
-                            <div className="font-extrabold text-sm sm:text-base text-slate-900 leading-tight">
+                            <div className="font-extrabold text-sm sm:text-base text-[#F2ECD9] leading-tight">
                               {dailyRecap.secondPlace.map((p) => p.player.name).join(' & ')}
                             </div>
-                            <div className="text-xs font-bold text-slate-500">
+                            <div className="text-xs font-bold text-[#A7C4C8]">
                               {dailyRecap.secondPlace[0].score}
                             </div>
                           </div>
                           <div
-                            className="w-full rounded-t-xl bg-gradient-to-b from-slate-300 to-slate-400 text-slate-900 shadow-inner flex flex-col items-center justify-start pt-3 transition-all duration-700 ease-out"
+                            className="w-full rounded-t-xl bg-gradient-to-b from-[#D9E4EC] to-[#9FB5C4] text-[#142B42] shadow-inner flex flex-col items-center justify-start pt-3 transition-all duration-700 ease-out"
                             style={{ height: podiumRevealed ? '44%' : '0%' }}
                           >
                             <span className="font-black text-lg sm:text-xl">2nd</span>
@@ -1442,15 +1891,15 @@ export default function LowballDashboard() {
                                 </div>
                               ))}
                             </div>
-                            <div className="font-extrabold text-sm sm:text-base text-slate-900 leading-tight">
+                            <div className="font-extrabold text-sm sm:text-base text-[#F2ECD9] leading-tight">
                               {dailyRecap.firstPlace.map((p) => p.player.name).join(' & ')}
                             </div>
-                            <div className="text-xs font-bold text-emerald-700">
+                            <div className="text-xs font-bold text-[#4ADE80]">
                               {dailyRecap.firstPlace[0].score}
                             </div>
                           </div>
                           <div
-                            className="w-full rounded-t-xl bg-gradient-to-b from-amber-300 to-amber-500 text-slate-900 shadow-md flex flex-col items-center justify-start pt-3 transition-all duration-700 ease-out delay-150"
+                            className="w-full rounded-t-xl bg-gradient-to-b from-[#FFE074] to-[#F5B72F] text-[#142B42] shadow-md flex flex-col items-center justify-start pt-3 transition-all duration-700 ease-out delay-150"
                             style={{ height: podiumRevealed ? '60%' : '0%' }}
                           >
                             <Trophy className="w-5 h-5 text-slate-900 mb-0.5" />
@@ -1483,15 +1932,15 @@ export default function LowballDashboard() {
                                 </div>
                               ))}
                             </div>
-                            <div className="font-extrabold text-sm sm:text-base text-slate-900 leading-tight">
+                            <div className="font-extrabold text-sm sm:text-base text-[#F2ECD9] leading-tight">
                               {dailyRecap.thirdPlace.map((p) => p.player.name).join(' & ')}
                             </div>
-                            <div className="text-xs font-bold text-slate-500">
+                            <div className="text-xs font-bold text-[#A7C4C8]">
                               {dailyRecap.thirdPlace[0].score}
                             </div>
                           </div>
                           <div
-                            className="w-full rounded-t-xl bg-gradient-to-b from-orange-300 to-amber-700 text-white shadow-inner flex flex-col items-center justify-start pt-3 transition-all duration-700 ease-out"
+                            className="w-full rounded-t-xl bg-gradient-to-b from-[#E5A97C] to-[#B86E35] text-[#142B42] shadow-inner flex flex-col items-center justify-start pt-3 transition-all duration-700 ease-out"
                             style={{ height: podiumRevealed ? '30%' : '0%' }}
                           >
                             <span className="font-black text-lg sm:text-xl">3rd</span>
@@ -1506,7 +1955,7 @@ export default function LowballDashboard() {
                     {/* Utter Guff Callout (Today tab only, for that day's last-place scores) */}
                     {dailyRecap.utterGuffPlayers.length > 0 && (
                       <div
-                        className={`mt-5 pt-4 border-t border-slate-200 flex items-center justify-center gap-2.5 flex-wrap transition-all duration-500 delay-700 ${
+                        className={`mt-5 pt-4 border-t border-[#244A59] flex items-center justify-center gap-2.5 flex-wrap transition-all duration-500 delay-700 ${
                           podiumRevealed ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-2'
                         }`}
                       >
@@ -1520,9 +1969,9 @@ export default function LowballDashboard() {
                             />
                           ))}
                         </div>
-                        <p className="text-sm sm:text-base font-bold text-slate-700 flex items-center gap-2 flex-wrap justify-center">
+                        <p className="text-sm sm:text-base font-bold text-[#DCE9EC] flex items-center gap-2 flex-wrap justify-center">
                           <span>
-                            <span className="text-red-700 font-extrabold">
+                            <span className="text-[#FF6B6B] font-extrabold">
                               {dailyRecap.utterGuffPlayers.map((p) => p.player.name).join(' & ')}
                             </span>{' '}
                             {dailyRecap.utterGuffPlayers.length > 1 ? 'were' : 'was'}
@@ -1535,14 +1984,14 @@ export default function LowballDashboard() {
                 </div>
 
                 {/* Animated Season Table Impact */}
-                <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
-                  <div className="bg-slate-800 text-white px-4 py-3">
+                <div className="bg-[#173342] rounded-2xl shadow-lg border border-[#264E5E] overflow-hidden">
+                  <div className="bg-[#112633] text-[#F2ECD9] px-4 py-3 border-b border-[#264E5E]">
                     <span className="font-bold text-sm tracking-wide">
                       SEASON TABLE IMPACT ({dailyRecap.seasonShortLabel} • {dailyRecap.rulesLabel})
                     </span>
                   </div>
 
-                  <div className="bg-slate-700 text-white text-[11px] font-bold uppercase grid grid-cols-12 px-4 py-2">
+                  <div className="bg-[#1D4052] text-[#A7C4C8] text-[11px] font-bold uppercase tracking-wider grid grid-cols-12 px-4 py-2">
                     <div className="col-span-2 text-center">Rank</div>
                     <div className="col-span-4">Player</div>
                     <div className="col-span-3 text-center">
@@ -1551,7 +2000,7 @@ export default function LowballDashboard() {
                     <div className="col-span-3 text-center">Points</div>
                   </div>
 
-                  <div className="relative w-full bg-white" style={{ height: `${players.length * ROW_HEIGHT}px` }}>
+                  <div className="relative w-full bg-[#173342]" style={{ height: `${players.length * ROW_HEIGHT}px` }}>
                     {players.map((p) => {
                       const beforeRow = dailyRecap.beforeSnapshot.find((r) => r.player.id === p.id)!;
                       const afterRow = dailyRecap.afterSnapshot.find((r) => r.player.id === p.id)!;
@@ -1561,16 +2010,26 @@ export default function LowballDashboard() {
                       return (
                         <div
                           key={p.id}
-                          className={`absolute left-0 right-0 grid grid-cols-12 items-center px-4 border-b border-slate-200 transition-transform duration-700 ease-out ${
-                            activeRow.rankIndex === 0 && afterRow.pts > 0 ? 'bg-emerald-50/70' : 'bg-white'
+                          className={`absolute left-0 right-0 grid grid-cols-12 items-center px-4 border-b border-[#244A59] transition-transform duration-700 ease-out ${
+                            activeRow.rankIndex === 0 && afterRow.pts > 0
+                              ? 'bg-[#4ADE80]/15'
+                              : activeRow.rankIndex === players.length - 1 && afterRow.pts > 0 && players.length >= 4
+                              ? 'bg-[#FF6B6B]/15'
+                              : 'bg-[#173342]'
                           }`}
                           style={{
                             height: `${ROW_HEIGHT}px`,
                             transform: `translateY(${activeRow.rankIndex * ROW_HEIGHT}px)`,
                           }}
                         >
-                          <div className="col-span-2 text-center font-extrabold text-sm">
-                            {activeRow.rankIndex + 1}
+                          <div className="col-span-2 flex items-center justify-center gap-1 font-extrabold text-sm">
+                            <span>{activeRow.rankIndex + 1}</span>
+                            {seasonAfter && dailyRecap.beforeSnapshot.some((r) => r.wins + r.seconds + r.thirds + r.zeros > 0) && (() => {
+                              const diff = beforeRow.rankIndex - afterRow.rankIndex;
+                              if (diff > 0) return <span className="text-[10px] font-black text-[#4ADE80]">▲{diff}</span>;
+                              if (diff < 0) return <span className="text-[10px] font-black text-red-600">▼{Math.abs(diff)}</span>;
+                              return <span className="text-[10px] font-bold text-slate-400">—</span>;
+                            })()}
                           </div>
                           <div className="col-span-4 font-bold text-sm flex items-center gap-2.5">
                             <img
@@ -1584,23 +2043,23 @@ export default function LowballDashboard() {
                           <div className="col-span-3 text-center font-mono text-xs whitespace-nowrap">
                             {dailyRecap.useNewRules ? (
                               <>
-                                <span className="text-emerald-700 font-bold">{activeRow.wins}</span>-
-                                <span className="text-sky-700 font-bold">{activeRow.seconds}</span>-
-                                <span className="text-amber-700 font-bold">{activeRow.thirds}</span>-
-                                <span className="text-red-600 font-bold">{activeRow.zeros}</span>
+                                <span className="text-[#4ADE80] font-bold">{activeRow.wins}</span>-
+                                <span className="text-[#8FD3F4] font-bold">{activeRow.seconds}</span>-
+                                <span className="text-[#F8D258] font-bold">{activeRow.thirds}</span>-
+                                <span className="text-[#FF6B6B] font-bold">{activeRow.zeros}</span>
                               </>
                             ) : (
                               <>
-                                <span className="text-emerald-700 font-bold">{activeRow.wins}</span>-
-                                <span className="text-slate-600 font-bold">{activeRow.seconds}</span>-
-                                <span className="text-red-600 font-bold">
+                                <span className="text-[#4ADE80] font-bold">{activeRow.wins}</span>-
+                                <span className="text-[#CBD5E1] font-bold">{activeRow.seconds}</span>-
+                                <span className="text-[#FF6B6B] font-bold">
                                   {activeRow.zeros + activeRow.thirds}
                                 </span>
                               </>
                             )}
                           </div>
                           <div className="col-span-3 flex items-center justify-center gap-1.5">
-                            <span className="w-7 text-right font-extrabold text-base text-slate-900 tabular-nums">
+                            <span className="w-7 text-right font-extrabold text-base text-[#F2ECD9] tabular-nums">
                               {activeRow.pts}
                             </span>
                             <span className="w-8 flex justify-start">
@@ -1626,16 +2085,16 @@ export default function LowballDashboard() {
                 </div>
 
                 {/* Daily Scores Breakdown */}
-                <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
-                  <div className="bg-slate-800 text-white px-4 py-3 flex items-center justify-between gap-2">
+                <div className="bg-[#173342] rounded-2xl shadow-lg border border-[#264E5E] overflow-hidden">
+                  <div className="bg-[#112633] text-[#F2ECD9] px-4 py-3 border-b border-[#264E5E] flex items-center justify-between gap-2">
                     <span className="font-bold text-sm tracking-wide">DAILY BREAKDOWN</span>
                     <div className="flex items-center gap-2">
-                      <span className="text-xs bg-slate-700 px-2.5 py-1 rounded-full font-semibold text-slate-100">
+                      <span className="text-xs bg-[#1E4356] border border-[#2C5A6E] px-2.5 py-1 rounded-full font-semibold text-[#F2ECD9]">
                         Group Avg: {dailyRecap.session.groupAvg !== null ? dailyRecap.session.groupAvg.toFixed(1) : '-'}
                       </span>
                       <button
                         onClick={() => openModalForDate(dailyRecap.session.played_date, 'upsert')}
-                        className="text-xs bg-slate-700 hover:bg-slate-600 px-2.5 py-1 rounded-full font-semibold flex items-center gap-1 cursor-pointer"
+                        className="text-xs bg-[#F8D258] hover:bg-[#FFE074] text-[#112633] px-2.5 py-1 rounded-full font-extrabold flex items-center gap-1 cursor-pointer transition"
                       >
                         <Pencil className="w-3 h-3" /> Edit
                       </button>
@@ -1643,7 +2102,7 @@ export default function LowballDashboard() {
                   </div>
                   <div className="overflow-x-auto">
                     <table className="w-full text-xs sm:text-sm">
-                      <thead className="bg-slate-700 text-white text-[11px] sm:text-xs uppercase">
+                      <thead className="bg-[#1D4052] text-[#A7C4C8] text-[11px] font-bold uppercase tracking-wider">
                         <tr>
                           <th className="px-1.5 sm:px-3 py-2.5 text-center">#</th>
                           <th className="px-1.5 sm:px-3 py-2.5 text-left">Name</th>
@@ -1652,11 +2111,11 @@ export default function LowballDashboard() {
                           <th className="px-1.5 sm:px-3 py-2.5 text-center">League</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-slate-200">
+                      <tbody className="divide-y divide-[#244A59]">
                         {dailyRecap.participants.map((p) => {
                           const tier = getLeagueForScore(p.score);
                           return (
-                            <tr key={p.player.id} className="hover:bg-slate-50">
+                            <tr key={p.player.id} className="hover:bg-[#1E4356]">
                               <td className="px-1.5 sm:px-3 py-2.5 text-center font-bold">{p.rank}</td>
                               <td className="px-1.5 sm:px-3 py-2.5 font-bold">
                                 <div className="flex items-center gap-1.5 sm:gap-2.5">
@@ -1695,24 +2154,36 @@ export default function LowballDashboard() {
                       </tbody>
                     </table>
                   </div>
+                  {todayStr &&
+                    dailyRecap.session.played_date < todayStr &&
+                    dailyRecap.dnpPlayers.length > 0 && (
+                      <div className="px-4 py-2.5 bg-[#122B37] border-t border-[#244A59] text-xs font-semibold text-[#F8D258] italic text-center">
+                        {dailyRecap.dnpPlayers.length === 1
+                          ? `${dailyRecap.dnpPlayers[0].name} knew he was going to lose, so didn't bother`
+                          : `${dailyRecap.dnpPlayers
+                              .map((p) => p.name)
+                              .join(', ')
+                              .replace(/, ([^,]*)$/, ' and $1')} are pussies`}
+                      </div>
+                    )}
                 </div>
 
                 {/* Group & Personal Records Broken */}
                 {dailyRecap.groupRecordsBroken.length > 0 && (
-                  <div className="bg-white rounded-xl shadow-sm border border-amber-300 overflow-hidden">
+                  <div className="bg-[#173342] rounded-2xl shadow-lg border border-[#F8D258]/60 overflow-hidden">
                     <div className="bg-amber-500 text-slate-900 px-4 py-3 font-extrabold text-sm tracking-wide flex items-center gap-2">
                       <Award className="w-5 h-5" /> GROUP RECORDS BROKEN
                     </div>
-                    <div className="divide-y divide-amber-100">
+                    <div className="divide-y divide-[#F8D258]/20">
                       {dailyRecap.groupRecordsBroken.map((rec) => (
-                        <div key={rec.title} className="px-4 py-3 flex items-center justify-between gap-2 bg-amber-50/40">
+                        <div key={rec.title} className="px-4 py-3 flex items-center justify-between gap-2 bg-[#F8D258]/10">
                           <div>
-                            <div className="font-bold text-slate-900 text-sm">{rec.title}</div>
-                            <div className="text-xs text-slate-600">
-                              Set by <span className="font-bold text-slate-900">{rec.holders}</span> (prev: {rec.prev})
+                            <div className="font-bold text-[#F2ECD9] text-sm">{rec.title}</div>
+                            <div className="text-xs text-[#B6CDD1]">
+                              Set by <span className="font-bold text-[#F8D258]">{rec.holders}</span> (prev: {rec.prev})
                             </div>
                           </div>
-                          <div className="text-xl font-black text-amber-700">{rec.value}</div>
+                          <div className="text-xl font-black text-[#F8D258]">{rec.value}</div>
                         </div>
                       ))}
                     </div>
@@ -1720,15 +2191,15 @@ export default function LowballDashboard() {
                 )}
 
                 {dailyRecap.personalRecordsBroken.length > 0 && (
-                  <div className="bg-white rounded-xl shadow-sm border border-indigo-200 overflow-hidden">
+                  <div className="bg-[#173342] rounded-2xl shadow-lg border border-[#8FD3F4]/40 overflow-hidden">
                     <div className="bg-indigo-600 text-white px-4 py-2.5 font-bold text-xs uppercase tracking-wide flex items-center gap-2">
                       <Sparkles className="w-4 h-4" /> Personal Records
                     </div>
-                    <div className="divide-y divide-indigo-100">
+                    <div className="divide-y divide-[#8FD3F4]/20">
                       {dailyRecap.personalRecordsBroken.map((rec, idx) => (
                         <div
                           key={`${rec.playerName}-${rec.title}-${idx}`}
-                          className="px-4 py-2.5 flex items-center justify-between gap-2 text-sm bg-indigo-50/30"
+                          className="px-4 py-2.5 flex items-center justify-between gap-2 text-sm bg-[#8FD3F4]/10"
                         >
                           <div className="flex items-center gap-2.5">
                             <img
@@ -1738,11 +2209,11 @@ export default function LowballDashboard() {
                               style={{ borderColor: rec.color }}
                             />
                             <div>
-                              <span className="font-bold text-slate-900">{rec.playerName}</span>{' '}
-                              <span className="text-slate-600 text-xs">— {rec.title} (prev: {rec.prev})</span>
+                              <span className="font-bold text-[#F2ECD9]">{rec.playerName}</span>{' '}
+                              <span className="text-[#A7C4C8] text-xs">— {rec.title} (prev: {rec.prev})</span>
                             </div>
                           </div>
-                          <div className="font-extrabold text-indigo-800">{rec.value}</div>
+                          <div className="font-extrabold text-[#8FD3F4]">{rec.value}</div>
                         </div>
                       ))}
                     </div>
@@ -1756,30 +2227,47 @@ export default function LowballDashboard() {
         {/* ================= TAB 3: SOLO PLAYER PROFILES ================= */}
         {activeTab === 'profile' && activeProfile && (
           <div className="space-y-6">
-            <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4 flex flex-wrap items-center gap-2">
-              <span className="text-xs font-bold uppercase text-slate-500 mr-1">Select Player:</span>
-              {players.map((p) => {
-                const selected = p.id === activeProfile.player.id;
-                return (
-                  <button
-                    key={p.id}
-                    onClick={() => setSelectedPlayerId(p.id)}
-                    className={`px-4 py-2 rounded-lg text-sm font-bold transition flex items-center gap-2 cursor-pointer ${
-                      selected ? 'bg-slate-800 text-white shadow' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                    }`}
-                  >
-                    <img
-                      src={getPlayerAvatar(p.name)}
-                      alt={p.name}
-                      className="w-6 h-6 rounded-full object-cover object-top bg-slate-200 border border-white/50 shrink-0"
-                    />
-                    {p.name}
-                  </button>
-                );
-              })}
+            <div className="bg-[#173342] rounded-2xl shadow-lg border border-[#264E5E] p-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-bold uppercase text-[#8FB0BA] mr-1">Select Player:</span>
+                {players.map((p) => {
+                  const selected = p.id === activeProfile.player.id;
+                  return (
+                    <button
+                      key={p.id}
+                      onClick={() => setSelectedPlayerId(p.id)}
+                      className={`px-4 py-2 rounded-lg text-sm font-bold transition flex items-center gap-2 cursor-pointer ${
+                        selected ? 'bg-[#F8D258] text-[#112633] shadow' : 'bg-[#122B37] text-[#DCE9EC] border border-[#264E5E] hover:bg-[#1E4356]'
+                      }`}
+                    >
+                      <img
+                        src={getPlayerAvatar(p.name)}
+                        alt={p.name}
+                        className="w-6 h-6 rounded-full object-cover object-top bg-slate-200 border border-white/50 shrink-0"
+                      />
+                      {p.name}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-bold uppercase text-[#8FB0BA]">Season:</span>
+                <select
+                  value={selectedSeason}
+                  onChange={(e) => setSelectedSeason(e.target.value)}
+                  className="border border-[#2E5E70] rounded-xl px-2.5 py-1.5 text-xs font-bold bg-[#112633] text-[#F2ECD9]"
+                >
+                  <option value="ALL">All-Time Archive</option>
+                  {availableSeasons.map((sk) => (
+                    <option key={sk} value={sk}>
+                      {formatSeasonLabel(sk)}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
 
-            <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
+            <div className="bg-[#F2ECD9] text-[#142B42] rounded-2xl shadow-lg border-2 border-[#F8D258] p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
               <div className="flex items-center gap-4">
                 <div className="relative shrink-0">
                   <img
@@ -1793,7 +2281,7 @@ export default function LowballDashboard() {
                   )}
                 </div>
                 <div>
-                  <h2 className="text-xl sm:text-2xl font-extrabold text-slate-900">
+                  <h2 className="font-lowball uppercase italic text-3xl sm:text-4xl font-black text-[#142B42] leading-none">
                     {activeProfile.player.name}
                   </h2>
                   <div className="flex flex-wrap items-center gap-2 mt-1.5">
@@ -1804,7 +2292,7 @@ export default function LowballDashboard() {
                         {activeProfile.currentLeague.name}
                       </span>
                     )}
-                    <span className="text-xs font-semibold text-slate-500">
+                    <span className="text-xs font-semibold text-[#142B42]/75">
                       Rank #{activeProfile.overallRank} Avg • #{activeProfile.seasonRank} Season
                     </span>
                   </div>
@@ -1812,41 +2300,101 @@ export default function LowballDashboard() {
               </div>
 
               {/* Trophy Cabinet Mini-Strip */}
-              <div className="flex items-center gap-4 bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5">
-                <div className="flex items-center gap-2">
-                  <img src="/trophy.png" alt="Titles" className="w-7 h-8 object-contain" />
-                  <div>
-                    <div className="text-[10px] font-bold uppercase text-slate-500">Titles</div>
-                    <div className="text-lg font-black text-amber-700">
-                      {completedHonours.trophyCounts[activeProfile.player.id] || 0}
+              <div className="flex flex-col items-end gap-2">
+                <div className="relative flex items-center gap-4 bg-[#142B42]/10 border border-[#142B42]/20 rounded-xl pl-4 pr-9 py-2.5 text-[#142B42]">
+                  <button
+                    type="button"
+                    onClick={() => setShowTrophyInfo((v) => !v)}
+                    aria-label="Trophy cabinet key"
+                    title="What the trophy cabinet icons mean"
+                    className="absolute top-2 right-2 text-[#142B42]/55 hover:text-[#142B42] transition cursor-pointer"
+                  >
+                    <Info className="w-4 h-4" />
+                  </button>
+                  <div className="flex items-center gap-2">
+                    <img src="/trophy.png" alt="Titles" className="w-7 h-8 object-contain" />
+                    <div>
+                      <div className="text-[10px] font-bold uppercase text-[#142B42]/70">Titles</div>
+                      <div className="font-lowball text-2xl font-black text-[#142B42]">
+                        {completedHonours.trophyCounts[activeProfile.player.id] || 0}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 pl-4 border-l border-[#142B42]/20">
+                    <img src="/spoon.png" alt="Spoons" className="w-6 h-7 object-contain" />
+                    <div>
+                      <div className="text-[10px] font-bold uppercase text-[#142B42]/70">Spoons</div>
+                      <div className="font-lowball text-2xl font-black text-[#142B42]">
+                        {completedHonours.spoonCounts[activeProfile.player.id] || 0}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 pl-4 border-l border-[#142B42]/20">
+                    <div>
+                      <GuffText prefix="UTTER" size="xs" />
+                      <div className="font-lowball text-2xl font-black text-[#142B42] text-center">
+                        {completedHonours.utterGuffCounts[activeProfile.player.id] || 0}
+                      </div>
                     </div>
                   </div>
                 </div>
-                <div className="flex items-center gap-2">
-                  <img src="/spoon.png" alt="Spoons" className="w-6 h-7 object-contain" />
-                  <div>
-                    <div className="text-[10px] font-bold uppercase text-slate-500">Spoons</div>
-                    <div className="text-lg font-black text-slate-700">
-                      {completedHonours.spoonCounts[activeProfile.player.id] || 0}
-                    </div>
+                {showTrophyInfo && (
+                  <div className="bg-[#112633] border border-[#264E5E] rounded-lg px-3 py-2 text-xs text-[#DCE9EC] flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                    <span className="inline-flex items-center gap-1.5">
+                      <img src="/trophy.png" alt="Trophy" className="w-4 h-5 object-contain" />
+                      <span><strong>Titles:</strong> 1st in season</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <img src="/spoon.png" alt="Spoon" className="w-3.5 h-4 object-contain" />
+                      <span><strong>Spoons:</strong> Last in season</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <GuffText prefix="UTTER" size="xs" />
+                      <span>Last in season</span>
+                    </span>
                   </div>
-                </div>
-                <div className="flex items-center gap-2 pl-2 border-l border-slate-200">
-                  <div>
-                    <GuffText prefix="UTTER" size="xs" />
-                    <div className="text-lg font-black text-slate-800 text-center">
-                      {completedHonours.utterGuffCounts[activeProfile.player.id] || 0}
-                    </div>
-                  </div>
-                </div>
+                )}
               </div>
             </div>
 
+            {/* Compact 4-Card Stat Strip */}
+            {(() => {
+              const pRow = overallTableRows.find((r) => r.player.id === activeProfile.player.id);
+              return (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div className="bg-[#173342] rounded-2xl shadow-lg border border-[#264E5E] p-3.5 text-center">
+                    <div className="text-[11px] font-bold uppercase text-[#8FB0BA]">Played</div>
+                    <div className="text-xl font-lowball text-3xl font-extrabold text-[#F8D258] mt-0.5 tabular-nums">
+                      {pRow ? pRow.played : 0}
+                    </div>
+                  </div>
+                  <div className="bg-[#173342] rounded-2xl shadow-lg border border-[#264E5E] p-3.5 text-center">
+                    <div className="text-[11px] font-bold uppercase text-[#8FB0BA]">Average</div>
+                    <div className="text-xl font-lowball text-3xl font-extrabold text-[#F8D258] mt-0.5 tabular-nums">
+                      {pRow && pRow.avg !== null ? pRow.avg.toFixed(1) : '-'}
+                    </div>
+                  </div>
+                  <div className="bg-[#173342] rounded-2xl shadow-lg border border-[#264E5E] p-3.5 text-center">
+                    <div className="text-[11px] font-bold uppercase text-[#8FB0BA]">Best / Worst</div>
+                    <div className="text-xl font-lowball text-3xl font-extrabold text-[#F8D258] mt-0.5 tabular-nums">
+                      {pRow && pRow.best !== null ? `${pRow.best} / ${pRow.worst}` : '-'}
+                    </div>
+                  </div>
+                  <div className="bg-[#173342] rounded-2xl shadow-lg border border-[#264E5E] p-3.5 text-center">
+                    <div className="text-[11px] font-bold uppercase text-[#8FB0BA]">550+ Days</div>
+                    <div className="font-lowball text-3xl font-extrabold text-[#FF6B6B] mt-0.5 tabular-nums">
+                      {pRow ? pRow.over550Count : 0}
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
             {/* Head-to-Head Matrix */}
-            <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
-              <div className="bg-slate-800 text-white px-4 py-3 font-bold text-sm flex items-center gap-2">
+            <div className="bg-[#173342] rounded-2xl shadow-lg border border-[#264E5E] overflow-hidden">
+              <div className="bg-[#112633] text-[#F2ECD9] font-lowball uppercase text-base sm:text-lg px-4 py-2.5 font-extrabold tracking-wide border-b border-[#264E5E] flex items-center gap-2">
                 <Swords className="w-4 h-4 text-amber-400" />
-                HEAD-TO-HEAD ({selectedSeason === 'ALL' ? 'ALL-TIME' : formatSeasonLabel(selectedSeason)})
+                HEAD-TO-HEAD &bull; {selectedSeason === 'ALL' ? 'ALL-TIME' : formatSeasonShortLabel(selectedSeason)}
               </div>
               <div className="p-4 grid grid-cols-1 sm:grid-cols-3 gap-3">
                 {players
@@ -1856,7 +2404,7 @@ export default function LowballDashboard() {
                     return (
                       <div
                         key={other.id}
-                        className="rounded-xl border border-slate-200 p-3 flex items-center justify-between"
+                        className="rounded-xl border border-[#264E5E] bg-[#122B37] p-3 flex items-center justify-between"
                       >
                         <div className="flex items-center gap-2 font-bold text-sm">
                           <img
@@ -1868,9 +2416,9 @@ export default function LowballDashboard() {
                           <span>vs {other.name}</span>
                         </div>
                         <div className="font-mono text-xs font-extrabold">
-                          <span className="text-emerald-700">{rec.w}W</span> -{' '}
-                          <span className="text-red-600">{rec.l}L</span>
-                          {rec.t > 0 && <span className="text-slate-500"> ({rec.t}T)</span>}
+                          <span className="text-[#4ADE80]">{rec.w}W</span> -{' '}
+                          <span className="text-[#FF6B6B]">{rec.l}L</span>
+                          {rec.t > 0 && <span className="text-[#A7C4C8]"> ({rec.t}T)</span>}
                         </div>
                       </div>
                     );
@@ -1878,10 +2426,10 @@ export default function LowballDashboard() {
               </div>
             </div>
 
-            {/* Solo Progression Chart */}
-            <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4 sm:p-6">
+            {/* Solo Progression Chart (Custom Tooltip) */}
+            <div className="bg-[#173342] rounded-2xl shadow-lg border border-[#264E5E] p-4 sm:p-6">
               <div className="mb-4">
-                <h2 className="font-bold text-slate-900 text-base sm:text-lg flex items-center gap-2">
+                <h2 className="font-bold text-[#F2ECD9] font-lowball uppercase text-xl sm:text-2xl tracking-wide flex items-center gap-2">
                   <TrendingDown className="w-5 h-5 text-emerald-600" />
                   {activeProfile.player.name}&apos;s Solo Progression vs. Group Average &amp; Best Fit
                 </h2>
@@ -1889,10 +2437,10 @@ export default function LowballDashboard() {
               <div className="h-80 sm:h-96 w-full">
                 <ResponsiveContainer width="100%" height="100%">
                   <LineChart data={soloChartData} margin={{ top: 10, right: 20, left: 0, bottom: 20 }}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
-                    <XAxis dataKey="label" tick={{ fontSize: 11 }} angle={-35} textAnchor="end" height={55} />
-                    <YAxis domain={[0, 700]} tick={{ fontSize: 11 }} />
-                    <Tooltip />
+                    <CartesianGrid strokeDasharray="3 3" stroke="#244A59" />
+                    <XAxis dataKey="label" tick={{ fontSize: 11, fill: "#A7C4C8" }} angle={-35} textAnchor="end" height={55} />
+                    <YAxis domain={[0, 700]} tick={{ fontSize: 11, fill: "#A7C4C8" }} />
+                    <Tooltip content={<CustomScoreTooltip />} />
                     <Legend verticalAlign="top" height={36} />
                     <Line
                       type="linear"
@@ -1917,7 +2465,7 @@ export default function LowballDashboard() {
                       type="linear"
                       name="Best Fit Trend"
                       dataKey="bestFit"
-                      stroke="#0F172A"
+                      stroke="#F8D258"
                       strokeWidth={2}
                       strokeDasharray="8 4"
                       dot={false}
@@ -1933,13 +2481,25 @@ export default function LowballDashboard() {
         {/* ================= TAB 4: MATCH LOG & RULES ================= */}
         {activeTab === 'log' && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            <div className="lg:col-span-8 bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
-              <div className="bg-slate-800 text-white px-4 py-3 font-bold text-sm">
-                DAILY SCORES HISTORY ({analytics.sessions.length} GAMES)
+            <div className="lg:col-span-8 bg-[#173342] rounded-2xl shadow-lg border border-[#264E5E] overflow-hidden">
+              <div className="bg-[#112633] text-[#F2ECD9] font-lowball uppercase text-base sm:text-lg px-4 py-2.5 font-extrabold tracking-wide border-b border-[#264E5E] flex flex-wrap items-center justify-between gap-2">
+                <span>DAILY SCORES HISTORY ({filteredSessions.length} GAMES)</span>
+                <select
+                  value={selectedSeason}
+                  onChange={(e) => setSelectedSeason(e.target.value)}
+                  className="bg-[#112633] border border-[#2E5E70] text-[#F2ECD9] text-xs font-bold rounded-xl px-2.5 py-1"
+                >
+                  <option value="ALL">All-Time</option>
+                  {availableSeasons.map((sk) => (
+                    <option key={sk} value={sk}>
+                      {formatSeasonLabel(sk)}
+                    </option>
+                  ))}
+                </select>
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-sm">
-                  <thead className="bg-slate-700 text-white text-xs uppercase">
+                  <thead className="bg-[#1D4052] text-[#A7C4C8] text-[11px] font-bold uppercase tracking-wider">
                     <tr>
                       <th className="px-3 py-2.5 text-left">Date</th>
                       {players.map((p) => (
@@ -1951,11 +2511,18 @@ export default function LowballDashboard() {
                       <th className="px-3 py-2.5 text-center">Edit</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-200">
-                    {[...analytics.sessions].reverse().map((s) => (
-                      <tr key={s.sessionKey} className="hover:bg-slate-50">
+                  <tbody className="divide-y divide-[#244A59]">
+                    {[...filteredSessions].reverse().map((s) => (
+                      <tr key={s.sessionKey} className="hover:bg-[#1E4356]">
                         <td className="px-3 py-2.5 font-medium whitespace-nowrap">
-                          {formatDateUK(s.played_date)}
+                          <div className="flex items-center gap-1.5">
+                            <span>{formatDateUK(s.played_date)}</span>
+                            {s.game_label && (
+                              <span className="text-[10px] font-bold bg-indigo-100 text-indigo-800 px-1.5 py-0.5 rounded-full">
+                                {s.game_label}
+                              </span>
+                            )}
+                          </div>
                         </td>
                         {players.map((p) => {
                           const entry = s.scoresByPlayer[p.id];
@@ -1977,18 +2544,18 @@ export default function LowballDashboard() {
                                   )}
                                 </span>
                               ) : (
-                                <span className="text-slate-300">-</span>
+                                <span className="text-[#4A7180]">-</span>
                               )}
                             </td>
                           );
                         })}
-                        <td className="px-3 py-2.5 text-center font-semibold text-slate-600">
+                        <td className="px-3 py-2.5 text-center font-semibold text-[#A7C4C8]">
                           {s.groupAvg !== null ? s.groupAvg.toFixed(1) : '-'}
                         </td>
                         <td className="px-3 py-2.5 text-center">
                           <button
                             onClick={() => openModalForDate(s.played_date, 'upsert')}
-                            className="p-1 rounded hover:bg-slate-200 text-slate-700 cursor-pointer"
+                            className="p-1 rounded hover:bg-[#244B5C] text-[#A7C4C8] hover:text-[#F8D258] cursor-pointer transition"
                             title="Edit date"
                           >
                             <Pencil className="w-3.5 h-3.5" />
@@ -2001,26 +2568,30 @@ export default function LowballDashboard() {
               </div>
             </div>
 
-            <div className="lg:col-span-4 bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden h-fit">
-              <div className="bg-slate-800 text-white px-4 py-3 font-bold text-sm">
+            <div className="lg:col-span-4 bg-[#173342] rounded-2xl shadow-lg border border-[#264E5E] overflow-hidden h-fit">
+              <div className="bg-[#112633] text-[#F2ECD9] font-lowball uppercase text-base sm:text-lg px-4 py-2.5 font-extrabold tracking-wide border-b border-[#264E5E]">
                 LEAGUE TIERS &amp; SEASON RULES
               </div>
               <div className="p-4 space-y-3 text-sm">
                 {LEAGUE_TIERS.map((t) => (
-                  <div key={t.name} className="flex items-center justify-between border-b border-slate-100 pb-2">
+                  <div key={t.name} className="flex items-center justify-between border-b border-[#244A59] pb-2">
                     <span className={`px-2.5 py-1 rounded font-bold text-xs ${t.bgClass} ${t.textClass}`}>
                       {t.name}
                     </span>
-                    <span className="font-mono font-semibold text-slate-700">{t.band}</span>
+                    <span className="font-mono font-semibold text-[#DCE9EC]">{t.band}</span>
                   </div>
                 ))}
-                <div className="pt-2 text-xs text-slate-600 space-y-1">
+                <div className="pt-2 text-xs text-[#B6CDD1] space-y-1.5">
                   <p>
                     <strong>Season 1 (Nov–Dec 2026):</strong> 3-1-0 points.
                   </p>
                   <p>
                     <strong>Season 2+ (Jan 2027 onward):</strong> 4-2-1-0 points, with{' '}
-                    <strong>-1 pt</strong> for any score of <strong>550+</strong>.
+                    <strong>-1 pt</strong> for scoring <strong>550+</strong>.
+                  </p>
+                  <p>
+                    <strong>Multiple 550+ scores:</strong> If multiple players (or everyone) hit
+                    550+, only <strong>last place</strong> loses the point.
                   </p>
                 </div>
               </div>
@@ -2032,8 +2603,8 @@ export default function LowballDashboard() {
       {/* ================= LOG / EDIT / DELETE MODAL ================= */}
       {showAddModal && (
         <div className="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-50">
-          <div className="bg-white rounded-2xl max-w-md w-full shadow-2xl overflow-hidden">
-            <div className="bg-slate-800 text-white px-5 py-4 flex items-center justify-between">
+          <div className="bg-[#173342] border border-[#2A586B] text-[#F2ECD9] rounded-2xl max-w-md w-full shadow-2xl overflow-hidden">
+            <div className="bg-[#112633] text-[#F2ECD9] px-5 py-4 border-b border-[#264E5E] flex items-center justify-between">
               <h3 className="font-bold flex items-center gap-2">
                 <ShieldCheck className="w-5 h-5 text-emerald-400" />
                 {modalMode === 'delete' ? 'Delete Match Day' : 'Log / Edit Daily Scores'}
@@ -2049,7 +2620,7 @@ export default function LowballDashboard() {
                   type="button"
                   onClick={() => setModalMode('upsert')}
                   className={`flex-1 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
-                    modalMode === 'upsert' ? 'bg-slate-800 text-white' : 'bg-slate-100 text-slate-700'
+                    modalMode === 'upsert' ? 'bg-[#F8D258] text-[#112633]' : 'bg-[#122B37] text-[#A7C4C8] border border-[#264E5E]'
                   }`}
                 >
                   Save / Update
@@ -2058,7 +2629,7 @@ export default function LowballDashboard() {
                   type="button"
                   onClick={() => setModalMode('delete')}
                   className={`flex-1 py-1.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1 cursor-pointer ${
-                    modalMode === 'delete' ? 'bg-red-600 text-white' : 'bg-slate-100 text-red-700'
+                    modalMode === 'delete' ? 'bg-[#FF6B6B] text-[#112633]' : 'bg-[#122B37] text-[#FF8A8A] border border-[#264E5E]'
                   }`}
                 >
                   <Trash2 className="w-3.5 h-3.5" /> Delete Day
@@ -2067,24 +2638,24 @@ export default function LowballDashboard() {
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-bold uppercase text-slate-600 mb-1">Date</label>
+                  <label className="block text-xs font-bold uppercase text-[#A7C4C8] mb-1">Date</label>
                   <input
                     type="date"
                     required
                     value={playedDate}
                     onChange={(e) => openModalForDate(e.target.value, modalMode)}
-                    className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
+                    className="w-full border border-[#2E5E70] bg-[#112633] text-[#F2ECD9] rounded-xl px-3 py-2 text-sm placeholder:text-[#6F93A1]"
                   />
                 </div>
                 {modalMode === 'upsert' && (
                   <div>
-                    <label className="block text-xs font-bold uppercase text-slate-600 mb-1">Note</label>
+                    <label className="block text-xs font-bold uppercase text-[#A7C4C8] mb-1">Note</label>
                     <input
                       type="text"
                       placeholder="Optional"
                       value={gameLabel}
                       onChange={(e) => setGameLabel(e.target.value)}
-                      className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
+                      className="w-full border border-[#2E5E70] bg-[#112633] text-[#F2ECD9] rounded-xl px-3 py-2 text-sm placeholder:text-[#6F93A1]"
                     />
                   </div>
                 )}
@@ -2092,23 +2663,29 @@ export default function LowballDashboard() {
 
               {modalMode === 'upsert' && (
                 <div className="space-y-2.5">
+                  <div className="grid grid-cols-12 text-[11px] font-bold uppercase text-[#8FB0BA] px-1">
+                    <div className="col-span-5">Player</div>
+                    <div className="col-span-3">Score</div>
+                    <div className="col-span-3">LB</div>
+                    <div className="col-span-1 text-center">Clr</div>
+                  </div>
                   {players.map((p) => (
-                    <div key={p.id} className="grid grid-cols-12 gap-2 items-center">
-                      <div className="col-span-5 font-bold text-sm flex items-center gap-2">
+                    <div key={p.id} className="grid grid-cols-12 gap-1.5 items-center">
+                      <div className="col-span-5 font-bold text-sm flex items-center gap-2 min-w-0">
                         <img
                           src={getPlayerAvatar(p.name)}
                           alt={p.name}
                           className="w-6 h-6 rounded-full object-cover object-top border shrink-0"
                           style={{ borderColor: p.color_hex }}
                         />
-                        {p.name}
+                        <span className="truncate">{p.name}</span>
                       </div>
-                      <div className="col-span-4">
+                      <div className="col-span-3">
                         <input
                           type="number"
                           min={0}
                           max={700}
-                          placeholder="DNP / blank"
+                          placeholder="DNP"
                           value={formScores[p.id]?.score ?? ''}
                           onChange={(e) =>
                             setFormScores((prev) => ({
@@ -2116,7 +2693,7 @@ export default function LowballDashboard() {
                               [p.id]: { ...prev[p.id], score: e.target.value },
                             }))
                           }
-                          className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 text-sm"
+                          className="w-full border border-[#2E5E70] bg-[#112633] text-[#F2ECD9] rounded-lg px-2 py-1.5 text-sm placeholder:text-[#6F93A1]"
                         />
                       </div>
                       <div className="col-span-3">
@@ -2131,8 +2708,23 @@ export default function LowballDashboard() {
                               [p.id]: { ...prev[p.id], lowballs: e.target.value },
                             }))
                           }
-                          className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 text-sm"
+                          className="w-full border border-[#2E5E70] bg-[#112633] text-[#F2ECD9] rounded-lg px-2 py-1.5 text-sm placeholder:text-[#6F93A1]"
                         />
+                      </div>
+                      <div className="col-span-1 flex justify-center">
+                        <button
+                          type="button"
+                          title={`Clear ${p.name}'s score`}
+                          onClick={() =>
+                            setFormScores((prev) => ({
+                              ...prev,
+                              [p.id]: { score: '', lowballs: '0' },
+                            }))
+                          }
+                          className="p-1 rounded hover:bg-red-100 text-slate-400 hover:text-red-600 transition cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
                       </div>
                     </div>
                   ))}
@@ -2140,25 +2732,25 @@ export default function LowballDashboard() {
               )}
 
               <div>
-                <label className="block text-xs font-bold uppercase text-slate-600 mb-1">Admin PIN</label>
+                <label className="block text-xs font-bold uppercase text-[#A7C4C8] mb-1">Admin PIN</label>
                 <input
                   type="password"
                   required
                   placeholder="Enter PIN"
                   value={pinInput}
                   onChange={(e) => setPinInput(e.target.value)}
-                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
+                  className="w-full border border-[#2E5E70] bg-[#112633] text-[#F2ECD9] rounded-xl px-3 py-2 text-sm placeholder:text-[#6F93A1]"
                 />
               </div>
 
               {formError && <p className="text-xs font-semibold text-red-600">{formError}</p>}
-              {formSuccess && <p className="text-xs font-semibold text-emerald-700">{formSuccess}</p>}
+              {formSuccess && <p className="text-xs font-semibold text-[#4ADE80]">{formSuccess}</p>}
 
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
                   onClick={() => setShowAddModal(false)}
-                  className="px-4 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer"
+                  className="px-4 py-2 text-sm font-semibold text-[#A7C4C8] hover:bg-[#1E4356] rounded-lg cursor-pointer"
                 >
                   Cancel
                 </button>
@@ -2166,7 +2758,7 @@ export default function LowballDashboard() {
                   type="submit"
                   disabled={submitting}
                   className={`px-5 py-2 text-sm font-bold text-white rounded-lg shadow cursor-pointer disabled:opacity-50 ${
-                    modalMode === 'delete' ? 'bg-red-600 hover:bg-red-500' : 'bg-emerald-600 hover:bg-emerald-500'
+                    modalMode === 'delete' ? 'bg-[#FF6B6B] hover:bg-[#FF8080] text-[#112633]' : 'btn-lowball-mint'
                   }`}
                 >
                   {submitting ? 'Working...' : modalMode === 'delete' ? 'Delete Day' : 'Save Scores'}
