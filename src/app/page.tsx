@@ -829,11 +829,23 @@ export default function LowballDashboard() {
 
     setSubmitting(true);
 
+    const normalizedLabel = gameLabel.trim() || null;
+    const existingForDate = entries.filter(
+      (ex) =>
+        ex.played_date === playedDate &&
+        (ex.game_label || null) === normalizedLabel
+    );
+
     if (modalMode === 'delete') {
-      const { error } = await supabase
+      let query = supabase
         .from('daily_scores')
         .delete()
         .eq('played_date', playedDate);
+      query = normalizedLabel
+        ? query.eq('game_label', normalizedLabel)
+        : query.is('game_label', null);
+
+      const { error } = await query;
       setSubmitting(false);
       if (error) {
         setFormError(error.message);
@@ -844,33 +856,49 @@ export default function LowballDashboard() {
       return;
     }
 
-    const existingForDate = entries.filter((e) => e.played_date === playedDate);
-    const rowsToUpsert = players
-      .filter((p) => formScores[p.id]?.score !== '' && formScores[p.id]?.score !== undefined)
+    const toUpdate = players
+      .filter((p) => {
+        const existing = existingForDate.find((ex) => ex.player_id === p.id);
+        return existing && formScores[p.id]?.score !== '' && formScores[p.id]?.score !== undefined;
+      })
+      .map((p) => {
+        const existing = existingForDate.find((ex) => ex.player_id === p.id)!;
+        return {
+          id: existing.id,
+          score: Number(formScores[p.id].score),
+          lowballs: Number(formScores[p.id].lowballs || 0),
+          game_label: normalizedLabel,
+        };
+      });
+
+    const toInsert = players
+      .filter((p) => {
+        const existing = existingForDate.find((ex) => ex.player_id === p.id);
+        return !existing && formScores[p.id]?.score !== '' && formScores[p.id]?.score !== undefined;
+      })
       .map((p) => ({
         played_date: playedDate,
-        game_label: gameLabel.trim() || null,
+        game_label: normalizedLabel,
         player_id: p.id,
         score: Number(formScores[p.id].score),
         lowballs: Number(formScores[p.id].lowballs || 0),
       }));
 
-    const clearedPlayerIds = existingForDate
+    const clearedIds = existingForDate
       .filter((ex) => formScores[ex.player_id]?.score === '')
-      .map((ex) => ex.player_id);
+      .map((ex) => ex.id);
 
-    if (rowsToUpsert.length === 0 && clearedPlayerIds.length === 0) {
+    if (toUpdate.length === 0 && toInsert.length === 0 && clearedIds.length === 0) {
       setSubmitting(false);
       setFormError('Enter at least one player score.');
       return;
     }
 
-    if (clearedPlayerIds.length > 0) {
+    if (clearedIds.length > 0) {
       const { error: delError } = await supabase
         .from('daily_scores')
         .delete()
-        .eq('played_date', playedDate)
-        .in('player_id', clearedPlayerIds);
+        .in('id', clearedIds);
       if (delError) {
         setSubmitting(false);
         setFormError(delError.message);
@@ -878,10 +906,24 @@ export default function LowballDashboard() {
       }
     }
 
-    if (rowsToUpsert.length > 0) {
+    for (const row of toUpdate) {
       const { error } = await supabase
         .from('daily_scores')
-        .upsert(rowsToUpsert, { onConflict: 'played_date,player_id' });
+        .update({
+          score: row.score,
+          lowballs: row.lowballs,
+          game_label: row.game_label,
+        })
+        .eq('id', row.id);
+      if (error) {
+        setSubmitting(false);
+        setFormError(error.message);
+        return;
+      }
+    }
+
+    if (toInsert.length > 0) {
+      const { error } = await supabase.from('daily_scores').insert(toInsert);
       if (error) {
         setSubmitting(false);
         setFormError(error.message);
