@@ -708,61 +708,55 @@ export default function LowballDashboard() {
       }
     }
 
+    const uniqueNames = (names: string[]) => Array.from(new Set(names)).join(', ');
+
     return [
       {
         title: 'Lowest Single Score',
-        holder: minHolders.map((h) => h.name).join(', '),
+        holder: uniqueNames(minHolders.map((h) => h.name)),
         value: minScore < Infinity ? String(minScore) : '-',
-        date: minHolders.map((h) => h.date).join(', '),
         accent: 'text-[#4ADE80]',
       },
       {
         title: 'Highest Single Score',
-        holder: maxHolders.map((h) => h.name).join(', '),
+        holder: uniqueNames(maxHolders.map((h) => h.name)),
         value: maxScore > -Infinity ? String(maxScore) : '-',
-        date: maxHolders.map((h) => h.date).join(', '),
         accent: 'text-[#FF6B6B]',
       },
       {
         title: 'Most Lowballs (1 Day)',
-        holder: maxDayLB > 0 ? maxDayLBHolders.map((h) => h.name).join(', ') : '-',
+        holder: maxDayLB > 0 ? uniqueNames(maxDayLBHolders.map((h) => h.name)) : '-',
         value: maxDayLB > 0 ? String(maxDayLB) : '-',
-        date: maxDayLB > 0 ? maxDayLBHolders.map((h) => h.date).join(', ') : '-',
         accent: 'text-[#F8D258]',
       },
       {
         title: 'Most Career Lowballs',
-        holder: maxCareerLB > 0 ? maxCareerLBHolders.join(', ') : '-',
+        holder: maxCareerLB > 0 ? uniqueNames(maxCareerLBHolders) : '-',
         value: maxCareerLB > 0 ? String(maxCareerLB) : '-',
-        date: 'All-Time',
         accent: 'text-[#F8D258]',
       },
       {
         title: 'Most Total Wins',
-        holder: maxWins > 0 ? maxWinsHolders.join(', ') : '-',
+        holder: maxWins > 0 ? uniqueNames(maxWinsHolders) : '-',
         value: maxWins > 0 ? String(maxWins) : '-',
-        date: 'All-Time',
         accent: 'text-[#8FD3F4]',
       },
       {
         title: 'Longest Win Streak',
-        holder: maxStreak > 0 ? maxStreakHolders.join(', ') : '-',
+        holder: maxStreak > 0 ? uniqueNames(maxStreakHolders) : '-',
         value: maxStreak > 0 ? `${maxStreak} games` : '-',
-        date: 'All-Time',
         accent: 'text-[#F8D258]',
       },
       {
         title: 'Best Group Avg (1 Day)',
         holder: 'Group',
         value: minGroupAvg < Infinity ? minGroupAvg.toFixed(1) : '-',
-        date: minGroupAvgDates.join(', '),
         accent: 'text-[#4ADE80]',
       },
       {
         title: 'Worst Group Avg (1 Day)',
         holder: 'Group',
         value: maxGroupAvg > -Infinity ? maxGroupAvg.toFixed(1) : '-',
-        date: maxGroupAvgDates.join(', '),
         accent: 'text-[#FF6B6B]',
       },
     ];
@@ -1910,8 +1904,7 @@ export default function LowballDashboard() {
                       <tr>
                         <th className="px-4 py-2.5 text-left">Record</th>
                         <th className="px-4 py-2.5 text-left">Holder</th>
-                        <th className="px-4 py-2.5 text-center">Value</th>
-                        <th className="px-4 py-2.5 text-right">Date / Scope</th>
+                        <th className="px-4 py-2.5 text-right">Value</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#244A59]">
@@ -1923,11 +1916,8 @@ export default function LowballDashboard() {
                           <td className="px-4 py-2.5 font-semibold text-[#DCE9EC]">
                             {rec.holder}
                           </td>
-                          <td className={`px-4 py-2.5 text-center font-lowball text-xl font-extrabold tabular-nums whitespace-nowrap ${rec.accent}`}>
+                          <td className={`px-4 py-2.5 text-right font-lowball text-xl font-extrabold tabular-nums whitespace-nowrap ${rec.accent}`}>
                             {rec.value}
-                          </td>
-                          <td className="px-4 py-2.5 text-right text-xs text-[#A7C4C8] whitespace-nowrap">
-                            {rec.date}
                           </td>
                         </tr>
                       ))}
