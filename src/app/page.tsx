@@ -591,6 +591,183 @@ export default function LowballDashboard() {
     };
   }, [seasonSummaries, currentCalendarSeason]);
 
+  // All-Time Records table (always calculated across every logged game)
+  const allTimeRecords = useMemo(() => {
+    const sessions = analytics.sessions;
+    if (sessions.length === 0 || players.length === 0) return [];
+
+    // Lowest & Highest Single Score
+    let minScore = Infinity;
+    let minHolders: { name: string; date: string }[] = [];
+    let maxScore = -Infinity;
+    let maxHolders: { name: string; date: string }[] = [];
+    let maxDayLB = -1;
+    let maxDayLBHolders: { name: string; date: string }[] = [];
+
+    // Lowest & Highest Group Average (1 Day)
+    let minGroupAvg = Infinity;
+    let minGroupAvgDates: string[] = [];
+    let maxGroupAvg = -Infinity;
+    let maxGroupAvgDates: string[] = [];
+
+    for (const s of sessions) {
+      const dateLabel = s.game_label
+        ? `${formatDateUK(s.played_date)} (${s.game_label})`
+        : formatDateUK(s.played_date);
+
+      if (s.groupAvg !== null) {
+        if (s.groupAvg < minGroupAvg) {
+          minGroupAvg = s.groupAvg;
+          minGroupAvgDates = [dateLabel];
+        } else if (s.groupAvg === minGroupAvg) {
+          minGroupAvgDates.push(dateLabel);
+        }
+        if (s.groupAvg > maxGroupAvg) {
+          maxGroupAvg = s.groupAvg;
+          maxGroupAvgDates = [dateLabel];
+        } else if (s.groupAvg === maxGroupAvg) {
+          maxGroupAvgDates.push(dateLabel);
+        }
+      }
+
+      for (const p of players) {
+        const sc = s.scoresByPlayer[p.id];
+        if (!sc) continue;
+
+        if (sc.score < minScore) {
+          minScore = sc.score;
+          minHolders = [{ name: p.name, date: dateLabel }];
+        } else if (sc.score === minScore) {
+          minHolders.push({ name: p.name, date: dateLabel });
+        }
+
+        if (sc.score > maxScore) {
+          maxScore = sc.score;
+          maxHolders = [{ name: p.name, date: dateLabel }];
+        } else if (sc.score === maxScore) {
+          maxHolders.push({ name: p.name, date: dateLabel });
+        }
+
+        if (sc.lowballs > maxDayLB) {
+          maxDayLB = sc.lowballs;
+          maxDayLBHolders = [{ name: p.name, date: dateLabel }];
+        } else if (sc.lowballs === maxDayLB && maxDayLB > 0) {
+          maxDayLBHolders.push({ name: p.name, date: dateLabel });
+        }
+      }
+    }
+
+    // Career Lowballs, Total Wins & Longest Win Streak
+    let maxCareerLB = -1;
+    let maxCareerLBHolders: string[] = [];
+    let maxWins = -1;
+    let maxWinsHolders: string[] = [];
+    let maxStreak = -1;
+    let maxStreakHolders: string[] = [];
+
+    for (const p of players) {
+      let careerLB = 0;
+      let wins = 0;
+      let curStreak = 0;
+      let bestStreak = 0;
+
+      for (const s of sessions) {
+        const sc = s.scoresByPlayer[p.id];
+        if (!sc) continue;
+        careerLB += sc.lowballs;
+        const useNew = isNewRulesSeason(getSeasonKey(s.played_date));
+        const { place } = scoreSessionPoints(s, p.id, useNew);
+        if (place === 1) {
+          wins++;
+          curStreak++;
+          if (curStreak > bestStreak) bestStreak = curStreak;
+        } else {
+          curStreak = 0;
+        }
+      }
+
+      if (careerLB > maxCareerLB) {
+        maxCareerLB = careerLB;
+        maxCareerLBHolders = [p.name];
+      } else if (careerLB === maxCareerLB) {
+        maxCareerLBHolders.push(p.name);
+      }
+
+      if (wins > maxWins) {
+        maxWins = wins;
+        maxWinsHolders = [p.name];
+      } else if (wins === maxWins) {
+        maxWinsHolders.push(p.name);
+      }
+
+      if (bestStreak > maxStreak) {
+        maxStreak = bestStreak;
+        maxStreakHolders = [p.name];
+      } else if (bestStreak === maxStreak) {
+        maxStreakHolders.push(p.name);
+      }
+    }
+
+    return [
+      {
+        title: 'Lowest Single Score',
+        holder: minHolders.map((h) => h.name).join(', '),
+        value: minScore < Infinity ? String(minScore) : '-',
+        date: minHolders.map((h) => h.date).join(', '),
+        accent: 'text-[#4ADE80]',
+      },
+      {
+        title: 'Highest Single Score',
+        holder: maxHolders.map((h) => h.name).join(', '),
+        value: maxScore > -Infinity ? String(maxScore) : '-',
+        date: maxHolders.map((h) => h.date).join(', '),
+        accent: 'text-[#FF6B6B]',
+      },
+      {
+        title: 'Most Lowballs (1 Day)',
+        holder: maxDayLB > 0 ? maxDayLBHolders.map((h) => h.name).join(', ') : '-',
+        value: maxDayLB > 0 ? String(maxDayLB) : '-',
+        date: maxDayLB > 0 ? maxDayLBHolders.map((h) => h.date).join(', ') : '-',
+        accent: 'text-[#F8D258]',
+      },
+      {
+        title: 'Most Career Lowballs',
+        holder: maxCareerLB > 0 ? maxCareerLBHolders.join(', ') : '-',
+        value: maxCareerLB > 0 ? String(maxCareerLB) : '-',
+        date: 'All-Time',
+        accent: 'text-[#F8D258]',
+      },
+      {
+        title: 'Most Total Wins',
+        holder: maxWins > 0 ? maxWinsHolders.join(', ') : '-',
+        value: maxWins > 0 ? String(maxWins) : '-',
+        date: 'All-Time',
+        accent: 'text-[#8FD3F4]',
+      },
+      {
+        title: 'Longest Win Streak',
+        holder: maxStreak > 0 ? maxStreakHolders.join(', ') : '-',
+        value: maxStreak > 0 ? `${maxStreak} games` : '-',
+        date: 'All-Time',
+        accent: 'text-[#F8D258]',
+      },
+      {
+        title: 'Best Group Avg (1 Day)',
+        holder: 'Group',
+        value: minGroupAvg < Infinity ? minGroupAvg.toFixed(1) : '-',
+        date: minGroupAvgDates.join(', '),
+        accent: 'text-[#4ADE80]',
+      },
+      {
+        title: 'Worst Group Avg (1 Day)',
+        holder: 'Group',
+        value: maxGroupAvg > -Infinity ? maxGroupAvg.toFixed(1) : '-',
+        date: maxGroupAvgDates.join(', '),
+        accent: 'text-[#FF6B6B]',
+      },
+    ];
+  }, [analytics.sessions, players]);
+
   // Filtered sessions for active season dropdown
   const filteredSessions = useMemo(() => {
     if (selectedSeason === 'ALL') return analytics.sessions;
@@ -1714,6 +1891,51 @@ export default function LowballDashboard() {
                 )}
               </div>
             </div>
+
+            {/* All-Time Records Table */}
+            {allTimeRecords.length > 0 && (
+              <div className="bg-[#173342] rounded-2xl shadow-lg border border-[#264E5E] overflow-hidden">
+                <div className="bg-[#112633] text-[#F2ECD9] font-lowball uppercase text-base sm:text-lg px-4 py-2.5 font-extrabold tracking-wide border-b border-[#264E5E] flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-2">
+                    <Award className="w-4 h-4 text-[#F8D258]" />
+                    ALL-TIME LOWBALL RECORDS
+                  </span>
+                  <span className="text-[11px] font-sans font-semibold normal-case text-[#A7C4C8]">
+                    Across all {analytics.sessions.length} logged games
+                  </span>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-sm">
+                    <thead className="bg-[#1D4052] text-[#A7C4C8] text-[11px] font-bold uppercase tracking-wider">
+                      <tr>
+                        <th className="px-4 py-2.5 text-left">Record</th>
+                        <th className="px-4 py-2.5 text-left">Holder</th>
+                        <th className="px-4 py-2.5 text-center">Value</th>
+                        <th className="px-4 py-2.5 text-right">Date / Scope</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#244A59]">
+                      {allTimeRecords.map((rec) => (
+                        <tr key={rec.title} className="hover:bg-[#1E4356] transition">
+                          <td className="px-4 py-2.5 font-bold text-[#F2ECD9] whitespace-nowrap">
+                            {rec.title}
+                          </td>
+                          <td className="px-4 py-2.5 font-semibold text-[#DCE9EC]">
+                            {rec.holder}
+                          </td>
+                          <td className={`px-4 py-2.5 text-center font-lowball text-xl font-extrabold tabular-nums whitespace-nowrap ${rec.accent}`}>
+                            {rec.value}
+                          </td>
+                          <td className="px-4 py-2.5 text-right text-xs text-[#A7C4C8] whitespace-nowrap">
+                            {rec.date}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
 
             {/* Group Daily Score Progression Chart (Filtered by Season Dropdown + Custom Tooltip) */}
             <div className="bg-[#173342] rounded-2xl shadow-lg border border-[#264E5E] p-4 sm:p-6">
