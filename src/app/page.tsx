@@ -1424,7 +1424,7 @@ export default function LowballDashboard() {
     1: 'bg-amber-400',
     2: 'bg-slate-400',
     3: 'bg-amber-700',
-    4: 'bg-[#0B1218] ring-1 ring-[#A7C4C8]/50',
+    4: 'bg-[#0B1218] ring-1 ring-inset ring-[#A7C4C8]/60',
     '4p': 'bg-red-600',
   };
 
@@ -1467,6 +1467,36 @@ export default function LowballDashboard() {
         }
         .btn-lowball-sky:hover {
           background-color: #A6DDF7;
+        }
+        @keyframes goldConfettiFall {
+          0% {
+            transform: translate3d(0, -10vh, 0) rotate(0deg);
+            opacity: 1;
+          }
+          80% {
+            opacity: 1;
+          }
+          100% {
+            transform: translate3d(var(--drift, 40px), 105vh, 0) rotate(720deg);
+            opacity: 0;
+          }
+        }
+        .finale-confetti-piece {
+          position: absolute;
+          top: -16px;
+          border-radius: 2px;
+          pointer-events: none;
+          animation: goldConfettiFall var(--dur, 2.8s) cubic-bezier(0.22, 0.61, 0.36, 1) var(--delay, 0s) forwards;
+        }
+        .finale-stage-item {
+          position: absolute;
+          inset: 0;
+          display: flex;
+          flex-direction: column;
+          align-items: center;
+          justify-content: center;
+          transition: transform 850ms cubic-bezier(0.22, 1, 0.36, 1), opacity 600ms ease-out;
+          will-change: transform, opacity;
         }
       `}</style>
 
@@ -1631,7 +1661,7 @@ export default function LowballDashboard() {
                       3rd
                     </span>
                     <span className="inline-flex items-center gap-1.5">
-                      <span className="w-2.5 h-2.5 rounded-full bg-[#0B1218] ring-1 ring-[#A7C4C8]/50" />
+                      <span className="w-2.5 h-2.5 rounded-full shrink-0 bg-[#0B1218] ring-1 ring-inset ring-[#A7C4C8]/60" />
                       4th
                     </span>
                     <span className="inline-flex items-center gap-1.5">
@@ -1737,7 +1767,7 @@ export default function LowballDashboard() {
                                         {row.recentForm.map((pos, fIdx) => (
                                           <span
                                             key={fIdx}
-                                            className={`w-1.5 h-1.5 rounded-full ${formDotColor[pos]}`}
+                                            className={`w-2 h-2 rounded-full shrink-0 ${formDotColor[pos]}`}
                                           />
                                         ))}
                                       </div>
@@ -3017,11 +3047,54 @@ export default function LowballDashboard() {
             </button>
           </div>
 
-          {/* Center Spotlight Stage */}
-          <div className="flex-1 w-full max-w-3xl flex flex-col items-center justify-center text-center my-4">
-            {/* Step 1: Wooden Spoon Spotlight */}
-            {finaleStep === 1 && dailyRecap.finaleSpoonPlayers.length > 0 && (
-              <div className="flex flex-col items-center animate-[fadeIn_0.45s_ease-out]">
+          {/* Gold Confetti Burst for the Winner (Steps 3 & 4) */}
+          {finaleStep >= 3 && (
+            <div className="absolute inset-0 overflow-hidden pointer-events-none z-20" aria-hidden="true">
+              {Array.from({ length: 42 }).map((_, i) => {
+                const left = (i * 2.45 + (i % 5) * 1.1) % 100;
+                const delay = (i % 7) * 0.14;
+                const dur = 2.4 + (i % 5) * 0.35;
+                const drift = ((i % 2 === 0 ? 1 : -1) * (20 + (i % 6) * 14));
+                const colors = ['#F8D258', '#FFE074', '#EAB308', '#FDE68A', '#F59E0B', '#F2ECD9'];
+                const color = colors[i % colors.length];
+                const w = i % 3 === 0 ? 10 : 7;
+                const h = i % 2 === 0 ? 14 : 9;
+                return (
+                  <span
+                    key={i}
+                    className="finale-confetti-piece"
+                    style={{
+                      left: `${left}%`,
+                      width: `${w}px`,
+                      height: `${h}px`,
+                      backgroundColor: color,
+                      '--dur': `${dur}s`,
+                      '--delay': `${delay}s`,
+                      '--drift': `${drift}px`,
+                    } as React.CSSProperties}
+                  />
+                );
+              })}
+            </div>
+          )}
+
+          {/* Center Spotlight Stage (awards smoothly shrink & move down into their bottom dock slot) */}
+          <div className="relative flex-1 w-full max-w-3xl flex flex-col items-center justify-center text-center my-4">
+            {/* Step 1: Wooden Spoon Spotlight -> docks left */}
+            {dailyRecap.finaleSpoonPlayers.length > 0 && (
+              <div
+                className="finale-stage-item"
+                style={{
+                  transform:
+                    finaleStep === 1
+                      ? 'translate3d(0, 0, 0) scale(1)'
+                      : finaleStep >= 2
+                      ? 'translate3d(-34%, 44vh, 0) scale(0.18)'
+                      : 'translate3d(0, 24px, 0) scale(0.9)',
+                  opacity: finaleStep === 1 ? 1 : 0,
+                  pointerEvents: finaleStep === 1 ? 'auto' : 'none',
+                }}
+              >
                 <span className="text-xs sm:text-sm font-extrabold uppercase tracking-widest text-[#A7C4C8] mb-2">
                   Award 1 of 3 &bull; Wooden Spoon
                 </span>
@@ -3049,9 +3122,21 @@ export default function LowballDashboard() {
               </div>
             )}
 
-            {/* Step 2: Utter Guff Spotlight */}
-            {finaleStep === 2 && dailyRecap.finaleGuffPlayers.length > 0 && (
-              <div className="flex flex-col items-center animate-[fadeIn_0.45s_ease-out]">
+            {/* Step 2: Utter Guff Spotlight -> docks center */}
+            {dailyRecap.finaleGuffPlayers.length > 0 && (
+              <div
+                className="finale-stage-item"
+                style={{
+                  transform:
+                    finaleStep === 2
+                      ? 'translate3d(0, 0, 0) scale(1)'
+                      : finaleStep >= 3
+                      ? 'translate3d(0%, 44vh, 0) scale(0.18)'
+                      : 'translate3d(0, 24px, 0) scale(0.9)',
+                  opacity: finaleStep === 2 ? 1 : 0,
+                  pointerEvents: finaleStep === 2 ? 'auto' : 'none',
+                }}
+              >
                 <span className="text-xs sm:text-sm font-extrabold uppercase tracking-widest text-[#FF8A8A] mb-3">
                   Award 2 of 3 &bull; Season Last Place
                 </span>
@@ -3077,9 +3162,21 @@ export default function LowballDashboard() {
               </div>
             )}
 
-            {/* Step 3: Champion Crown Spotlight */}
-            {finaleStep === 3 && dailyRecap.finaleChampionPlayers.length > 0 && (
-              <div className="flex flex-col items-center animate-[fadeIn_0.45s_ease-out]">
+            {/* Step 3: Champion Crown Spotlight -> docks right */}
+            {dailyRecap.finaleChampionPlayers.length > 0 && (
+              <div
+                className="finale-stage-item"
+                style={{
+                  transform:
+                    finaleStep === 3
+                      ? 'translate3d(0, 0, 0) scale(1)'
+                      : finaleStep >= 4
+                      ? 'translate3d(34%, 44vh, 0) scale(0.18)'
+                      : 'translate3d(0, 24px, 0) scale(0.9)',
+                  opacity: finaleStep === 3 ? 1 : 0,
+                  pointerEvents: finaleStep === 3 ? 'auto' : 'none',
+                }}
+              >
                 <span className="text-xs sm:text-sm font-extrabold uppercase tracking-widest text-[#F8D258] mb-2">
                   Award 3 of 3 &bull; Season Champion
                 </span>
@@ -3106,31 +3203,36 @@ export default function LowballDashboard() {
             )}
 
             {/* Step 4: Finale Complete Summary */}
-            {finaleStep === 4 && (
-              <div className="flex flex-col items-center gap-4">
-                <img
-                  src="/trophy.png"
-                  alt="Season Trophy"
-                  className="w-24 h-28 sm:w-28 sm:h-32 object-contain drop-shadow-2xl"
-                />
-                <div className="font-lowball uppercase italic text-4xl sm:text-6xl font-black text-[#F2ECD9] leading-none">
-                  {dailyRecap.seasonShortLabel} Complete
-                </div>
-                <p className="text-sm text-[#A7C4C8] max-w-md">
-                  Honours are locked in the Trophy Cabinet below.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowFinaleOverlay(false);
-                    setDismissedFinaleKey(dailyRecap.session.sessionKey);
-                  }}
-                  className="btn-lowball-mint text-sm sm:text-base font-extrabold px-6 py-2.5 rounded-xl cursor-pointer transition"
-                >
-                  View Today&apos;s Scores
-                </button>
+            <div
+              className="finale-stage-item gap-4"
+              style={{
+                transform: finaleStep === 4 ? 'translate3d(0, 0, 0) scale(1)' : 'translate3d(0, 16px, 0) scale(0.95)',
+                opacity: finaleStep === 4 ? 1 : 0,
+                pointerEvents: finaleStep === 4 ? 'auto' : 'none',
+              }}
+            >
+              <img
+                src="/trophy.png"
+                alt="Season Trophy"
+                className="w-24 h-28 sm:w-28 sm:h-32 object-contain drop-shadow-2xl"
+              />
+              <div className="font-lowball uppercase italic text-4xl sm:text-6xl font-black text-[#F2ECD9] leading-none">
+                {dailyRecap.seasonShortLabel} Complete
               </div>
-            )}
+              <p className="text-sm text-[#A7C4C8] max-w-md">
+                Honours are locked in the Trophy Cabinet below.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowFinaleOverlay(false);
+                  setDismissedFinaleKey(dailyRecap.session.sessionKey);
+                }}
+                className="btn-lowball-mint text-sm sm:text-base font-extrabold px-6 py-2.5 rounded-xl cursor-pointer transition"
+              >
+                View Today&apos;s Scores
+              </button>
+            </div>
           </div>
 
           {/* Bottom Dock: Awards shrink down and collect here as each is announced */}
