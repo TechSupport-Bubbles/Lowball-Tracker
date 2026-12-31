@@ -931,27 +931,6 @@ export default function LowballDashboard() {
     };
   }, [activeTab, selectedSessionIndex]);
 
-  // Auto-trigger the Season Finale ceremony overlay when on Today's Scores for the last day of a season
-  useEffect(() => {
-    if (activeTab !== 'today' || !dailyRecap?.isSeasonFinale) {
-      setShowFinaleOverlay(false);
-      setFinaleStep(0);
-      return;
-    }
-    if (dismissedFinaleKey === dailyRecap.session.sessionKey) return;
-
-    setShowFinaleOverlay(true);
-    setFinaleStep(1); // Wooden Spoon spotlight
-    const tGuff = setTimeout(() => setFinaleStep(2), 2600); // Utter Guff spotlight (Spoon shrinks to bottom)
-    const tCrown = setTimeout(() => setFinaleStep(3), 5200); // Crown spotlight (Spoon + Guff at bottom)
-    const tAll = setTimeout(() => setFinaleStep(4), 7800); // All 3 parked at bottom / summary
-
-    return () => {
-      clearTimeout(tGuff);
-      clearTimeout(tCrown);
-      clearTimeout(tAll);
-    };
-  }, [activeTab, dailyRecap?.isSeasonFinale, dailyRecap?.session?.sessionKey, dismissedFinaleKey]);
 
   const activeProfile = useMemo(
     () => analytics.playerStats.find((p) => p.player.id === selectedPlayerId) || analytics.playerStats[0],
@@ -1142,6 +1121,28 @@ export default function LowballDashboard() {
       finaleChampionPlayers,
     };
   }, [analytics.sessions, players, selectedSessionIndex]);
+
+  // Auto-trigger the Season Finale ceremony overlay when on Today's Scores for the last day of a season
+  useEffect(() => {
+    if (activeTab !== 'today' || !dailyRecap?.isSeasonFinale) {
+      setShowFinaleOverlay(false);
+      setFinaleStep(0);
+      return;
+    }
+    if (dismissedFinaleKey === dailyRecap.session.sessionKey) return;
+
+    setShowFinaleOverlay(true);
+    setFinaleStep(1); // Wooden Spoon spotlight
+    const tGuff = setTimeout(() => setFinaleStep(2), 2600); // Utter Guff spotlight (Spoon shrinks to bottom)
+    const tCrown = setTimeout(() => setFinaleStep(3), 5200); // Crown spotlight (Spoon + Guff at bottom)
+    const tAll = setTimeout(() => setFinaleStep(4), 7800); // All 3 parked at bottom / summary
+
+    return () => {
+      clearTimeout(tGuff);
+      clearTimeout(tCrown);
+      clearTimeout(tAll);
+    };
+  }, [activeTab, dailyRecap?.isSeasonFinale, dailyRecap?.session?.sessionKey, dismissedFinaleKey]);
 
   function openModalForDate(dateStr: string, mode: 'upsert' | 'delete' = 'upsert') {
     setModalMode(mode);
