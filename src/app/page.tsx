@@ -125,6 +125,7 @@ interface SeasonAwardSummary {
   rulesLabel: string;
   championIds: string[];
   spoonIds: string[];
+  utterGuffIds: string[];
   mostLowballs: { holders: string[]; value: number } | null;
   corker: { holders: string[]; value: number } | null;
   shocker: { holders: string[]; value: number } | null;
@@ -490,14 +491,33 @@ export default function LowballDashboard() {
           ? snap.filter((r) => r.pts === topPts).map((r) => r.player.id)
           : [];
 
-      // Spoon / Utter Guff = last place in the season standings (lowest pts; tiebreak by worst avg)
+      // Wooden Spoon = highest single score in the season
       const activeSnap = snap.filter((r) => r.avg !== null);
-      let spoonIds: string[] = [];
+      let spoonMaxScore = -1;
+      const spoonIdSet = new Set<string>();
+      for (const s of seasonSessions) {
+        for (const p of players) {
+          const sc = s.scoresByPlayer[p.id]?.score;
+          if (sc !== undefined) {
+            if (sc > spoonMaxScore) {
+              spoonMaxScore = sc;
+              spoonIdSet.clear();
+              spoonIdSet.add(p.id);
+            } else if (sc === spoonMaxScore) {
+              spoonIdSet.add(p.id);
+            }
+          }
+        }
+      }
+      const spoonIds: string[] = spoonMaxScore >= 0 ? Array.from(spoonIdSet) : [];
+
+      // Utter Guff = last place in the season standings (lowest pts; tiebreak by worst avg)
+      let utterGuffIds: string[] = [];
       if (seasonSessions.length > 0 && activeSnap.length > 0) {
         const minPts = Math.min(...activeSnap.map((r) => r.pts));
         const tiedLast = activeSnap.filter((r) => r.pts === minPts);
         const worstAvg = Math.max(...tiedLast.map((r) => r.avg!));
-        spoonIds = tiedLast.filter((r) => r.avg === worstAvg).map((r) => r.player.id);
+        utterGuffIds = tiedLast.filter((r) => r.avg === worstAvg).map((r) => r.player.id);
       }
 
       // Most lowballs in season
@@ -567,6 +587,7 @@ export default function LowballDashboard() {
         rulesLabel: isNewRulesSeason(sk) ? '4-2-1-0 (-1)' : '3-1-0',
         championIds,
         spoonIds,
+        utterGuffIds,
         mostLowballs,
         corker:
           corkerMin < Infinity ? { holders: Array.from(corkerHolders), value: corkerMin } : null,
@@ -577,22 +598,24 @@ export default function LowballDashboard() {
     });
   }, [analytics.sessions, availableSeasons, players]);
 
-  // Trophy Cabinet counts only increment once a season has ended (seasonKey < currentSeasonKey).
-  // Crown goes to the winner of the previous completed season.
+  // Trophy Cabinet counts increment once a season has ended OR once its final day's game is logged.
+  // Crown goes to the winner of the most recent completed season.
   const completedHonours = useMemo(() => {
-    const completed = seasonSummaries.filter(
-      (m) => m.seasonKey < currentCalendarSeason && m.championIds.length > 0
-    );
+    const completed = seasonSummaries.filter((m) => {
+      if (m.championIds.length === 0) return false;
+      if (m.seasonKey < currentCalendarSeason) return true;
+      return analytics.sessions.some(
+        (s) => getSeasonKey(s.played_date) === m.seasonKey && isLastDayOfSeason(s.played_date)
+      );
+    });
 
     const trophyCounts: Record<string, number> = {};
     const spoonCounts: Record<string, number> = {};
     const utterGuffCounts: Record<string, number> = {};
     for (const m of completed) {
       for (const id of m.championIds) trophyCounts[id] = (trophyCounts[id] || 0) + 1;
-      for (const id of m.spoonIds) {
-        spoonCounts[id] = (spoonCounts[id] || 0) + 1;
-        utterGuffCounts[id] = (utterGuffCounts[id] || 0) + 1;
-      }
+      for (const id of m.spoonIds) spoonCounts[id] = (spoonCounts[id] || 0) + 1;
+      for (const id of m.utterGuffIds) utterGuffCounts[id] = (utterGuffCounts[id] || 0) + 1;
     }
 
     const reigningChampIds = new Set<string>(completed[0]?.championIds ?? []);
@@ -604,7 +627,7 @@ export default function LowballDashboard() {
       spoonCounts,
       utterGuffCounts,
     };
-  }, [seasonSummaries, currentCalendarSeason]);
+  }, [seasonSummaries, currentCalendarSeason, analytics.sessions]);
 
   // All-Time Records table (always calculated across every logged game)
   const allTimeRecords = useMemo(() => {
@@ -1082,16 +1105,35 @@ export default function LowballDashboard() {
     const dnpPlayers = players.filter((p) => session.scoresByPlayer[p.id] === undefined);
     const isSeasonFinale = isLastDayOfSeason(session.played_date);
 
-    // Compute season awards for the finale overlay (Spoon -> Utter Guff -> Champion)
+    // Compute season awards for the finale overlay (Spoon = highest single score -> Utter Guff = lowest pts -> Champion)
     const activeAfter = afterSnapshot.filter((r) => r.avg !== null);
-    let finaleSpoonPlayers: SeasonSnapshotRow[] = [];
+    let finaleSpoonScore = -1;
+    const finaleSpoonIdSet = new Set<string>();
+    for (const s of seasonSessionsIncluding) {
+      for (const p of players) {
+        const sc = s.scoresByPlayer[p.id]?.score;
+        if (sc !== undefined) {
+          if (sc > finaleSpoonScore) {
+            finaleSpoonScore = sc;
+            finaleSpoonIdSet.clear();
+            finaleSpoonIdSet.add(p.id);
+          } else if (sc === finaleSpoonScore) {
+            finaleSpoonIdSet.add(p.id);
+          }
+        }
+      }
+    }
+    const finaleSpoonPlayers: SeasonSnapshotRow[] =
+      finaleSpoonScore >= 0
+        ? afterSnapshot.filter((r) => finaleSpoonIdSet.has(r.player.id))
+        : [];
+    let finaleGuffPlayers: SeasonSnapshotRow[] = [];
     if (activeAfter.length > 0) {
       const minPts = Math.min(...activeAfter.map((r) => r.pts));
       const tiedLast = activeAfter.filter((r) => r.pts === minPts);
       const worstAvg = Math.max(...tiedLast.map((r) => r.avg!));
-      finaleSpoonPlayers = tiedLast.filter((r) => r.avg === worstAvg);
+      finaleGuffPlayers = tiedLast.filter((r) => r.avg === worstAvg);
     }
-    const finaleGuffPlayers = finaleSpoonPlayers;
     const topPts = Math.max(...afterSnapshot.map((r) => r.pts), 0);
     const finaleChampionPlayers =
       topPts > 0 ? afterSnapshot.filter((r) => r.pts === topPts) : [];
@@ -1117,6 +1159,7 @@ export default function LowballDashboard() {
       personalRecordsBroken,
       isSeasonFinale,
       finaleSpoonPlayers,
+      finaleSpoonScore,
       finaleGuffPlayers,
       finaleChampionPlayers,
     };
@@ -1847,7 +1890,7 @@ export default function LowballDashboard() {
                   </span>
                   <span className="inline-flex items-center gap-1.5">
                     <img src="/spoon.png" alt="Spoon" className="w-3.5 h-4 object-contain" />
-                    <span><strong>Spoons:</strong> Last place in a completed season</span>
+                    <span><strong>Spoons:</strong> Highest single score in a completed season</span>
                   </span>
                   <span className="inline-flex items-center gap-1.5">
                     <GuffText prefix="UTTER" size="xs" />
@@ -2628,7 +2671,7 @@ export default function LowballDashboard() {
                     </span>
                     <span className="inline-flex items-center gap-1.5">
                       <img src="/spoon.png" alt="Spoon" className="w-3.5 h-4 object-contain" />
-                      <span><strong>Spoons:</strong> Last in season</span>
+                      <span><strong>Spoons:</strong> Highest single score in season</span>
                     </span>
                     <span className="inline-flex items-center gap-1.5">
                       <GuffText prefix="UTTER" size="xs" />
@@ -2941,7 +2984,7 @@ export default function LowballDashboard() {
                   {dailyRecap.finaleSpoonPlayers.map((r) => r.player.name).join(' & ')}
                 </div>
                 <div className="text-sm sm:text-base font-bold text-[#A7C4C8] mt-2">
-                  Takes the Wooden Spoon &bull; {dailyRecap.finaleSpoonPlayers[0].pts} pts
+                  Takes the Wooden Spoon &bull; {dailyRecap.finaleSpoonScore >= 0 ? `${dailyRecap.finaleSpoonScore} high score` : '-'}
                 </div>
               </div>
             )}
