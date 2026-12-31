@@ -619,10 +619,12 @@ export default function LowballDashboard() {
     }
 
     const reigningChampIds = new Set<string>(completed[0]?.championIds ?? []);
+    const reigningGuffIds = new Set<string>(completed[0]?.utterGuffIds ?? []);
 
     return {
       completedCount: completed.length,
       reigningChampIds,
+      reigningGuffIds,
       trophyCounts,
       spoonCounts,
       utterGuffCounts,
@@ -1706,12 +1708,17 @@ export default function LowballDashboard() {
                                       style={{ borderColor: row.player.color_hex }}
                                     />
                                     {isReigningChamp && (
-                                      <Crown className="w-3.5 h-3.5 text-amber-400 fill-amber-400 absolute -top-2 left-1/2 -translate-x-1/2 drop-shadow" />
+                                      <Crown className="w-4 h-4 text-[#F8D258] fill-[#F8D258] absolute -top-2 -right-2 drop-shadow rotate-12" />
                                     )}
                                   </div>
                                   <div className="min-w-0">
-                                    <div className="flex items-center gap-1.5">
+                                    <div className="flex items-center gap-1.5 flex-wrap">
                                       <span className="truncate">{row.player.name}</span>
+                                      {completedHonours.reigningGuffIds.has(row.player.id) && (
+                                        <span title="Reigning Utter Guff" className="shrink-0 leading-none">
+                                          <GuffText prefix="UTTER" size="xs" />
+                                        </span>
+                                      )}
                                       {row.winStreak >= 2 && (
                                         <span
                                           title={`${row.winStreak} wins in a row`}
@@ -1839,10 +1846,17 @@ export default function LowballDashboard() {
                                     style={{ borderColor: st.player.color_hex }}
                                   />
                                   {isReigningChamp && (
-                                    <Crown className="w-3.5 h-3.5 text-amber-400 fill-amber-400 absolute -top-2 left-1/2 -translate-x-1/2 drop-shadow" />
+                                    <Crown className="w-4 h-4 text-[#F8D258] fill-[#F8D258] absolute -top-2 -right-2 drop-shadow rotate-12" />
                                   )}
                                 </div>
-                                <span>{st.player.name}</span>
+                                <span className="inline-flex items-center gap-1.5">
+                                  <span>{st.player.name}</span>
+                                  {completedHonours.reigningGuffIds.has(st.player.id) && (
+                                    <span title="Reigning Utter Guff" className="shrink-0 leading-none">
+                                      <GuffText prefix="UTTER" size="xs" />
+                                    </span>
+                                  )}
+                                </span>
                               </div>
                             </td>
                             <td className="px-2 py-3 text-center tabular-nums">{st.played}</td>
@@ -2171,7 +2185,7 @@ export default function LowballDashboard() {
                                     className="w-12 h-12 sm:w-14 sm:h-14 rounded-full object-cover object-top bg-slate-200 border-2 border-slate-400 shadow"
                                   />
                                   {completedHonours.reigningChampIds.has(p.player.id) && (
-                                    <Crown className="w-5 h-5 text-amber-400 fill-amber-400 absolute -top-3 left-1/2 -translate-x-1/2 drop-shadow" />
+                                    <Crown className="w-5 h-5 text-[#F8D258] fill-[#F8D258] absolute -top-2.5 -right-2 drop-shadow rotate-12" />
                                   )}
                                 </div>
                               ))}
@@ -2211,7 +2225,7 @@ export default function LowballDashboard() {
                                     className="w-14 h-14 sm:w-16 sm:h-16 rounded-full object-cover object-top bg-amber-100 border-2 border-amber-500 shadow-md"
                                   />
                                   {completedHonours.reigningChampIds.has(p.player.id) && (
-                                    <Crown className="w-6 h-6 text-amber-400 fill-amber-400 absolute -top-3.5 left-1/2 -translate-x-1/2 drop-shadow" />
+                                    <Crown className="w-6 h-6 text-[#F8D258] fill-[#F8D258] absolute -top-3 -right-2.5 drop-shadow rotate-12" />
                                   )}
                                 </div>
                               ))}
@@ -2252,7 +2266,7 @@ export default function LowballDashboard() {
                                     className="w-11 h-11 sm:w-12 sm:h-12 rounded-full object-cover object-top bg-orange-100 border-2 border-amber-700 shadow"
                                   />
                                   {completedHonours.reigningChampIds.has(p.player.id) && (
-                                    <Crown className="w-5 h-5 text-amber-400 fill-amber-400 absolute -top-3 left-1/2 -translate-x-1/2 drop-shadow" />
+                                    <Crown className="w-5 h-5 text-[#F8D258] fill-[#F8D258] absolute -top-2.5 -right-2 drop-shadow rotate-12" />
                                   )}
                                 </div>
                               ))}
@@ -2356,14 +2370,26 @@ export default function LowballDashboard() {
                               return <span className="text-[10px] font-bold text-slate-400">—</span>;
                             })()}
                           </div>
-                          <div className="col-span-4 font-bold text-sm flex items-center gap-2.5">
-                            <img
-                              src={getPlayerAvatar(p.name)}
-                              alt={p.name}
-                              className="w-8 h-8 rounded-full object-cover object-top border shrink-0 bg-slate-100"
-                              style={{ borderColor: p.color_hex }}
-                            />
-                            <span className="truncate">{p.name}</span>
+                          <div className="col-span-4 font-bold text-sm flex items-center gap-2.5 min-w-0">
+                            <div className="relative shrink-0">
+                              <img
+                                src={getPlayerAvatar(p.name)}
+                                alt={p.name}
+                                className="w-8 h-8 rounded-full object-cover object-top border bg-slate-100"
+                                style={{ borderColor: p.color_hex }}
+                              />
+                              {completedHonours.reigningChampIds.has(p.id) && (
+                                <Crown className="w-4 h-4 text-[#F8D258] fill-[#F8D258] absolute -top-2 -right-2 drop-shadow rotate-12" />
+                              )}
+                            </div>
+                            <span className="inline-flex items-center gap-1.5 min-w-0 flex-wrap">
+                              <span className="truncate">{p.name}</span>
+                              {completedHonours.reigningGuffIds.has(p.id) && (
+                                <span title="Reigning Utter Guff" className="shrink-0 leading-none">
+                                  <GuffText prefix="UTTER" size="xs" />
+                                </span>
+                              )}
+                            </span>
                           </div>
                           <div className="col-span-3 text-center font-mono text-xs whitespace-nowrap">
                             {dailyRecap.useNewRules ? (
@@ -2444,13 +2470,25 @@ export default function LowballDashboard() {
                               <td className="px-1.5 sm:px-3 py-2.5 text-center font-bold">{p.rank}</td>
                               <td className="px-1.5 sm:px-3 py-2.5 font-bold">
                                 <div className="flex items-center gap-1.5 sm:gap-2.5">
-                                  <img
-                                    src={getPlayerAvatar(p.player.name)}
-                                    alt={p.player.name}
-                                    className="w-7 h-7 sm:w-8 sm:h-8 rounded-full object-cover object-top border shrink-0 bg-slate-100"
-                                    style={{ borderColor: p.player.color_hex }}
-                                  />
-                                  <span>{p.player.name}</span>
+                                  <div className="relative shrink-0">
+                                    <img
+                                      src={getPlayerAvatar(p.player.name)}
+                                      alt={p.player.name}
+                                      className="w-7 h-7 sm:w-8 sm:h-8 rounded-full object-cover object-top border bg-slate-100"
+                                      style={{ borderColor: p.player.color_hex }}
+                                    />
+                                    {completedHonours.reigningChampIds.has(p.player.id) && (
+                                      <Crown className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#F8D258] fill-[#F8D258] absolute -top-2 -right-2 drop-shadow rotate-12" />
+                                    )}
+                                  </div>
+                                  <span className="inline-flex items-center gap-1.5 flex-wrap">
+                                    <span>{p.player.name}</span>
+                                    {completedHonours.reigningGuffIds.has(p.player.id) && (
+                                      <span title="Reigning Utter Guff" className="shrink-0 leading-none">
+                                        <GuffText prefix="UTTER" size="xs" />
+                                      </span>
+                                    )}
+                                  </span>
                                 </div>
                               </td>
                               <td className="px-1.5 sm:px-3 py-2.5 text-center font-extrabold tabular-nums">
@@ -2565,12 +2603,17 @@ export default function LowballDashboard() {
                         selected ? 'bg-[#F8D258] text-[#112633] shadow' : 'bg-[#122B37] text-[#DCE9EC] border border-[#264E5E] hover:bg-[#1E4356]'
                       }`}
                     >
-                      <img
-                        src={getPlayerAvatar(p.name)}
-                        alt={p.name}
-                        className="w-6 h-6 rounded-full object-cover object-top bg-slate-200 border border-white/50 shrink-0"
-                      />
-                      {p.name}
+                      <div className="relative shrink-0">
+                        <img
+                          src={getPlayerAvatar(p.name)}
+                          alt={p.name}
+                          className="w-6 h-6 rounded-full object-cover object-top bg-slate-200 border border-white/50"
+                        />
+                        {completedHonours.reigningChampIds.has(p.id) && (
+                          <Crown className="w-3.5 h-3.5 text-[#F8D258] fill-[#F8D258] absolute -top-2 -right-1.5 drop-shadow rotate-12" />
+                        )}
+                      </div>
+                      <span>{p.name}</span>
                     </button>
                   );
                 })}
@@ -2615,6 +2658,11 @@ export default function LowballDashboard() {
                         className={`px-3 py-1 rounded-full text-xs font-bold ${activeProfile.currentLeague.bgClass} ${activeProfile.currentLeague.textClass}`}
                       >
                         {activeProfile.currentLeague.name}
+                      </span>
+                    )}
+                    {completedHonours.reigningGuffIds.has(activeProfile.player.id) && (
+                      <span title="Reigning Utter Guff" className="shrink-0 leading-none">
+                        <GuffText prefix="UTTER" size="sm" />
                       </span>
                     )}
                     <span className="text-xs font-semibold text-[#142B42]/75">
@@ -2732,13 +2780,25 @@ export default function LowballDashboard() {
                         className="rounded-xl border border-[#264E5E] bg-[#122B37] p-3 flex items-center justify-between"
                       >
                         <div className="flex items-center gap-2 font-bold text-sm">
-                          <img
-                            src={getPlayerAvatar(other.name)}
-                            alt={other.name}
-                            className="w-7 h-7 rounded-full object-cover object-top border"
-                            style={{ borderColor: other.color_hex }}
-                          />
-                          <span>vs {other.name}</span>
+                          <div className="relative shrink-0">
+                            <img
+                              src={getPlayerAvatar(other.name)}
+                              alt={other.name}
+                              className="w-7 h-7 rounded-full object-cover object-top border"
+                              style={{ borderColor: other.color_hex }}
+                            />
+                            {completedHonours.reigningChampIds.has(other.id) && (
+                              <Crown className="w-3.5 h-3.5 text-[#F8D258] fill-[#F8D258] absolute -top-2 -right-2 drop-shadow rotate-12" />
+                            )}
+                          </div>
+                          <span className="inline-flex items-center gap-1.5 flex-wrap">
+                            <span>vs {other.name}</span>
+                            {completedHonours.reigningGuffIds.has(other.id) && (
+                              <span title="Reigning Utter Guff" className="shrink-0 leading-none">
+                                <GuffText prefix="UTTER" size="xs" />
+                              </span>
+                            )}
+                          </span>
                         </div>
                         <div className="font-mono text-xs font-extrabold">
                           <span className="text-[#4ADE80]">{rec.w}W</span> -{' '}
