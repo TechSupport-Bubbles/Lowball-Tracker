@@ -1286,7 +1286,7 @@ export default function LowballDashboard() {
     setFormError('');
     setFormSuccess('');
 
-    const expectedPin = process.env.NEXT_PUBLIC_ADMIN_PIN || '1234';
+    const expectedPin = process.env.NEXT_PUBLIC_ADMIN_PIN || '2690';
     if (pinInput.trim() !== expectedPin) {
       setFormError('Incorrect Admin PIN.');
       return;
