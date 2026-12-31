@@ -88,6 +88,17 @@ function isNewRulesSeason(seasonKey: string): boolean {
   return seasonKey !== '2026-S1' && seasonKey >= '2027-01';
 }
 
+// Returns true when dateStr is the final calendar day of its month/season
+// (e.g., 2026-12-31 for Season 1, 2027-01-31 for Season 2, 2027-02-28 for Season 3, etc.)
+function isLastDayOfSeason(dateStr: string): boolean {
+  const parts = dateStr.split('-').map(Number);
+  if (parts.length !== 3) return false;
+  const [y, m, d] = parts;
+  if (!y || !m || !d) return false;
+  const lastDay = new Date(y, m, 0).getDate();
+  return d === lastDay;
+}
+
 function formatPointsBadge(pts: number): string {
   const abs = Math.abs(pts);
   const unit = abs === 1 ? 'pt' : 'pts';
@@ -373,6 +384,10 @@ export default function LowballDashboard() {
   const [copiedRecap, setCopiedRecap] = useState(false);
   const [showStandingsInfo, setShowStandingsInfo] = useState(false);
   const [showTrophyInfo, setShowTrophyInfo] = useState(false);
+  // Season Finale ceremony overlay (only on the last day of each season)
+  const [showFinaleOverlay, setShowFinaleOverlay] = useState(false);
+  const [finaleStep, setFinaleStep] = useState<0 | 1 | 2 | 3 | 4>(0);
+  const [dismissedFinaleKey, setDismissedFinaleKey] = useState<string | null>(null);
 
   // Touch swipe tracking on Today tab
   const touchStartX = useRef<number | null>(null);
@@ -916,6 +931,28 @@ export default function LowballDashboard() {
     };
   }, [activeTab, selectedSessionIndex]);
 
+  // Auto-trigger the Season Finale ceremony overlay when on Today's Scores for the last day of a season
+  useEffect(() => {
+    if (activeTab !== 'today' || !dailyRecap?.isSeasonFinale) {
+      setShowFinaleOverlay(false);
+      setFinaleStep(0);
+      return;
+    }
+    if (dismissedFinaleKey === dailyRecap.session.sessionKey) return;
+
+    setShowFinaleOverlay(true);
+    setFinaleStep(1); // Wooden Spoon spotlight
+    const tGuff = setTimeout(() => setFinaleStep(2), 2600); // Utter Guff spotlight (Spoon shrinks to bottom)
+    const tCrown = setTimeout(() => setFinaleStep(3), 5200); // Crown spotlight (Spoon + Guff at bottom)
+    const tAll = setTimeout(() => setFinaleStep(4), 7800); // All 3 parked at bottom / summary
+
+    return () => {
+      clearTimeout(tGuff);
+      clearTimeout(tCrown);
+      clearTimeout(tAll);
+    };
+  }, [activeTab, dailyRecap?.isSeasonFinale, dailyRecap?.session?.sessionKey, dismissedFinaleKey]);
+
   const activeProfile = useMemo(
     () => analytics.playerStats.find((p) => p.player.id === selectedPlayerId) || analytics.playerStats[0],
     [analytics, selectedPlayerId]
@@ -1064,9 +1101,25 @@ export default function LowballDashboard() {
     }
 
     const dnpPlayers = players.filter((p) => session.scoresByPlayer[p.id] === undefined);
+    const isSeasonFinale = isLastDayOfSeason(session.played_date);
+
+    // Compute season awards for the finale overlay (Spoon -> Utter Guff -> Champion)
+    const activeAfter = afterSnapshot.filter((r) => r.avg !== null);
+    let finaleSpoonPlayers: SeasonSnapshotRow[] = [];
+    if (activeAfter.length > 0) {
+      const minPts = Math.min(...activeAfter.map((r) => r.pts));
+      const tiedLast = activeAfter.filter((r) => r.pts === minPts);
+      const worstAvg = Math.max(...tiedLast.map((r) => r.avg!));
+      finaleSpoonPlayers = tiedLast.filter((r) => r.avg === worstAvg);
+    }
+    const finaleGuffPlayers = finaleSpoonPlayers;
+    const topPts = Math.max(...afterSnapshot.map((r) => r.pts), 0);
+    const finaleChampionPlayers =
+      topPts > 0 ? afterSnapshot.filter((r) => r.pts === topPts) : [];
 
     return {
       session,
+      seasonKey,
       seasonLabel: formatSeasonLabel(seasonKey),
       seasonShortLabel: formatSeasonShortLabel(seasonKey),
       rulesLabel: useNewRules ? '4-2-1-0 (-1)' : '3-1-0',
@@ -1083,6 +1136,10 @@ export default function LowballDashboard() {
       afterSnapshot,
       groupRecordsBroken,
       personalRecordsBroken,
+      isSeasonFinale,
+      finaleSpoonPlayers,
+      finaleGuffPlayers,
+      finaleChampionPlayers,
     };
   }, [analytics.sessions, players, selectedSessionIndex]);
 
@@ -2025,6 +2082,18 @@ export default function LowballDashboard() {
                           Go to Today
                         </button>
                       )}
+                      {dailyRecap.isSeasonFinale && (
+                        <button
+                          onClick={() => {
+                            setDismissedFinaleKey(null);
+                            setShowFinaleOverlay(true);
+                            setFinaleStep(1);
+                          }}
+                          className="mt-1.5 text-[11px] font-extrabold bg-[#F8D258] hover:bg-[#FFE074] text-[#112633] px-2.5 py-0.5 rounded-full transition cursor-pointer inline-flex items-center gap-1"
+                        >
+                          <Crown className="w-3 h-3" /> Replay Season Finale
+                        </button>
+                      )}
                     </div>
 
                     <button
@@ -2811,6 +2880,218 @@ export default function LowballDashboard() {
           </div>
         )}
       </main>
+
+      {/* ================= SEASON FINALE CEREMONY OVERLAY ================= */}
+      {showFinaleOverlay && activeTab === 'today' && dailyRecap?.isSeasonFinale && (
+        <div
+          className="fixed inset-0 z-50 bg-[#0b1a19]/92 backdrop-blur-md flex flex-col items-center justify-between p-4 sm:p-6 overflow-hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Season Finale Ceremony"
+        >
+          {/* Top Bar */}
+          <div className="w-full max-w-4xl flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 bg-[#F8D258] text-[#112633] font-lowball uppercase italic font-black text-sm sm:text-base px-3 py-1 rounded-full shadow">
+                <Trophy className="w-4 h-4" />
+                {dailyRecap.seasonShortLabel} Finale
+              </span>
+              <span className="text-xs sm:text-sm font-semibold text-[#A7C4C8] hidden sm:inline">
+                {formatDateUK(dailyRecap.session.played_date)}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setShowFinaleOverlay(false);
+                setDismissedFinaleKey(dailyRecap.session.sessionKey);
+              }}
+              className="inline-flex items-center gap-1.5 bg-[#173342] hover:bg-[#1E4356] border border-[#264E5E] text-[#F2ECD9] text-xs sm:text-sm font-bold px-3 py-1.5 rounded-xl cursor-pointer transition"
+            >
+              <X className="w-4 h-4" />
+              Skip
+            </button>
+          </div>
+
+          {/* Center Spotlight Stage */}
+          <div className="flex-1 w-full max-w-3xl flex flex-col items-center justify-center text-center my-4">
+            {/* Step 1: Wooden Spoon Spotlight */}
+            {finaleStep === 1 && dailyRecap.finaleSpoonPlayers.length > 0 && (
+              <div className="flex flex-col items-center animate-[fadeIn_0.45s_ease-out]">
+                <span className="text-xs sm:text-sm font-extrabold uppercase tracking-widest text-[#A7C4C8] mb-2">
+                  Award 1 of 3 &bull; Wooden Spoon
+                </span>
+                <img
+                  src="/spoon.png"
+                  alt="Wooden Spoon"
+                  className="w-24 h-28 sm:w-32 sm:h-36 object-contain drop-shadow-[0_12px_24px_rgba(0,0,0,0.6)] mb-4"
+                />
+                <div className="flex items-center justify-center -space-x-3 mb-3">
+                  {dailyRecap.finaleSpoonPlayers.map((r) => (
+                    <img
+                      key={r.player.id}
+                      src={getPlayerAvatar(r.player.name)}
+                      alt={r.player.name}
+                      className="w-24 h-24 sm:w-28 sm:h-28 rounded-full object-cover object-top border-4 border-[#A7C4C8] shadow-2xl bg-slate-100"
+                    />
+                  ))}
+                </div>
+                <div className="font-lowball uppercase italic text-4xl sm:text-6xl font-black text-[#F2ECD9] leading-none">
+                  {dailyRecap.finaleSpoonPlayers.map((r) => r.player.name).join(' & ')}
+                </div>
+                <div className="text-sm sm:text-base font-bold text-[#A7C4C8] mt-2">
+                  Takes the Wooden Spoon &bull; {dailyRecap.finaleSpoonPlayers[0].pts} pts
+                </div>
+              </div>
+            )}
+
+            {/* Step 2: Utter Guff Spotlight */}
+            {finaleStep === 2 && dailyRecap.finaleGuffPlayers.length > 0 && (
+              <div className="flex flex-col items-center animate-[fadeIn_0.45s_ease-out]">
+                <span className="text-xs sm:text-sm font-extrabold uppercase tracking-widest text-[#FF8A8A] mb-3">
+                  Award 2 of 3 &bull; Season Last Place
+                </span>
+                <div className="scale-125 sm:scale-150 mb-5">
+                  <GuffText prefix="UTTER" size="md" />
+                </div>
+                <div className="flex items-center justify-center -space-x-3 mb-3">
+                  {dailyRecap.finaleGuffPlayers.map((r) => (
+                    <img
+                      key={r.player.id}
+                      src={getPlayerAvatar(r.player.name)}
+                      alt={r.player.name}
+                      className="w-24 h-24 sm:w-28 sm:h-28 rounded-full object-cover object-top border-4 border-[#FF6B6B] shadow-2xl bg-slate-100"
+                    />
+                  ))}
+                </div>
+                <div className="font-lowball uppercase italic text-4xl sm:text-6xl font-black text-[#FF6B6B] leading-none">
+                  {dailyRecap.finaleGuffPlayers.map((r) => r.player.name).join(' & ')}
+                </div>
+                <div className="text-sm sm:text-base font-bold text-[#DCE9EC] mt-2">
+                  Officially <span className="text-[#F8D258]">Utter Guff</span> for {dailyRecap.seasonShortLabel}
+                </div>
+              </div>
+            )}
+
+            {/* Step 3: Champion Crown Spotlight */}
+            {finaleStep === 3 && dailyRecap.finaleChampionPlayers.length > 0 && (
+              <div className="flex flex-col items-center animate-[fadeIn_0.45s_ease-out]">
+                <span className="text-xs sm:text-sm font-extrabold uppercase tracking-widest text-[#F8D258] mb-2">
+                  Award 3 of 3 &bull; Season Champion
+                </span>
+                <div className="relative mb-3">
+                  <Crown className="w-12 h-12 sm:w-16 sm:h-16 text-[#F8D258] fill-[#F8D258] mx-auto -mb-3 drop-shadow-[0_6px_16px_rgba(248,210,88,0.5)] relative z-10" />
+                  <div className="flex items-center justify-center -space-x-3">
+                    {dailyRecap.finaleChampionPlayers.map((r) => (
+                      <img
+                        key={r.player.id}
+                        src={getPlayerAvatar(r.player.name)}
+                        alt={r.player.name}
+                        className="w-28 h-28 sm:w-32 sm:h-32 rounded-full object-cover object-top border-4 border-[#F8D258] shadow-2xl bg-slate-100"
+                      />
+                    ))}
+                  </div>
+                </div>
+                <div className="font-lowball uppercase italic text-5xl sm:text-7xl font-black text-[#F8D258] leading-none">
+                  {dailyRecap.finaleChampionPlayers.map((r) => r.player.name).join(' & ')}
+                </div>
+                <div className="text-base sm:text-lg font-bold text-[#4ADE80] mt-2">
+                  {dailyRecap.seasonLabel} Champion &bull; {dailyRecap.finaleChampionPlayers[0].pts} pts
+                </div>
+              </div>
+            )}
+
+            {/* Step 4: Finale Complete Summary */}
+            {finaleStep === 4 && (
+              <div className="flex flex-col items-center gap-4">
+                <img
+                  src="/trophy.png"
+                  alt="Season Trophy"
+                  className="w-24 h-28 sm:w-28 sm:h-32 object-contain drop-shadow-2xl"
+                />
+                <div className="font-lowball uppercase italic text-4xl sm:text-6xl font-black text-[#F2ECD9] leading-none">
+                  {dailyRecap.seasonShortLabel} Complete
+                </div>
+                <p className="text-sm text-[#A7C4C8] max-w-md">
+                  Honours are locked in the Trophy Cabinet below.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowFinaleOverlay(false);
+                    setDismissedFinaleKey(dailyRecap.session.sessionKey);
+                  }}
+                  className="btn-lowball-mint text-sm sm:text-base font-extrabold px-6 py-2.5 rounded-xl cursor-pointer transition"
+                >
+                  View Today&apos;s Scores
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Bottom Dock: Awards shrink down and collect here as each is announced */}
+          <div className="w-full max-w-3xl grid grid-cols-3 gap-2 sm:gap-4 pt-3 border-t border-[#264E5E]">
+            {/* Dock 1: Wooden Spoon */}
+            <div
+              className={`rounded-2xl border p-2.5 sm:p-3 flex items-center gap-2 sm:gap-3 transition-all duration-700 ease-out ${
+                finaleStep >= 2
+                  ? 'opacity-100 translate-y-0 scale-100 bg-[#173342] border-[#A7C4C8]/60'
+                  : 'opacity-25 translate-y-3 scale-95 bg-[#112633] border-[#264E5E]'
+              }`}
+            >
+              <img src="/spoon.png" alt="Spoon" className="w-7 h-9 sm:w-9 sm:h-11 object-contain shrink-0" />
+              <div className="min-w-0 text-left">
+                <div className="text-[10px] font-bold uppercase text-[#A7C4C8]">Spoon</div>
+                <div className="font-bold text-xs sm:text-sm text-[#F2ECD9] truncate">
+                  {finaleStep >= 2 && dailyRecap.finaleSpoonPlayers.length > 0
+                    ? dailyRecap.finaleSpoonPlayers.map((r) => r.player.name).join(' & ')
+                    : '—'}
+                </div>
+              </div>
+            </div>
+
+            {/* Dock 2: Utter Guff */}
+            <div
+              className={`rounded-2xl border p-2.5 sm:p-3 flex items-center gap-2 sm:gap-3 transition-all duration-700 ease-out ${
+                finaleStep >= 3
+                  ? 'opacity-100 translate-y-0 scale-100 bg-[#173342] border-[#FF6B6B]/70'
+                  : 'opacity-25 translate-y-3 scale-95 bg-[#112633] border-[#264E5E]'
+              }`}
+            >
+              <div className="shrink-0 hidden sm:block">
+                <GuffText prefix="UTTER" size="xs" />
+              </div>
+              <div className="min-w-0 text-left">
+                <div className="text-[10px] font-bold uppercase text-[#FF8A8A]">Utter Guff</div>
+                <div className="font-bold text-xs sm:text-sm text-[#F2ECD9] truncate">
+                  {finaleStep >= 3 && dailyRecap.finaleGuffPlayers.length > 0
+                    ? dailyRecap.finaleGuffPlayers.map((r) => r.player.name).join(' & ')
+                    : '—'}
+                </div>
+              </div>
+            </div>
+
+            {/* Dock 3: Champion Crown */}
+            <div
+              className={`rounded-2xl border p-2.5 sm:p-3 flex items-center gap-2 sm:gap-3 transition-all duration-700 ease-out ${
+                finaleStep >= 4
+                  ? 'opacity-100 translate-y-0 scale-100 bg-[#173342] border-[#F8D258]'
+                  : 'opacity-25 translate-y-3 scale-95 bg-[#112633] border-[#264E5E]'
+              }`}
+            >
+              <Crown className="w-6 h-6 sm:w-8 sm:h-8 text-[#F8D258] fill-[#F8D258] shrink-0" />
+              <div className="min-w-0 text-left">
+                <div className="text-[10px] font-bold uppercase text-[#F8D258]">Champion</div>
+                <div className="font-bold text-xs sm:text-sm text-[#F2ECD9] truncate">
+                  {finaleStep >= 4 && dailyRecap.finaleChampionPlayers.length > 0
+                    ? dailyRecap.finaleChampionPlayers.map((r) => r.player.name).join(' & ')
+                    : '—'}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ================= LOG / EDIT / DELETE MODAL ================= */}
       {showAddModal && (
