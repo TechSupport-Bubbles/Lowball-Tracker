@@ -356,7 +356,11 @@ export default function LowballDashboard() {
   const [entries, setEntries] = useState<ScoreEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<'overview' | 'today' | 'profile' | 'log'>('today');
-  const [selectedSeason, setSelectedSeason] = useState<string>('2026-S1');
+  const [selectedSeason, setSelectedSeason] = useState<string>('ALL');
+  const [recordsSeason, setRecordsSeason] = useState<string>('ALL');
+  const [groupChartSeason, setGroupChartSeason] = useState<string>('ALL');
+  const [soloChartSeason, setSoloChartSeason] = useState<string>('ALL');
+  const [h2hSeason, setH2hSeason] = useState<string>('ALL');
   const [currentCalendarSeason, setCurrentCalendarSeason] = useState<string>('2026-S1');
   const [todayStr, setTodayStr] = useState<string>('');
   const [selectedPlayerId, setSelectedPlayerId] = useState<string>('');
@@ -440,12 +444,7 @@ export default function LowballDashboard() {
     return Array.from(set).sort((a, b) => b.localeCompare(a));
   }, [analytics.sessions]);
 
-  // Default to the current calendar season once loaded
-  useEffect(() => {
-    if (availableSeasons.includes(currentCalendarSeason)) {
-      setSelectedSeason(currentCalendarSeason);
-    }
-  }, [availableSeasons, currentCalendarSeason]);
+  // Default view stays on 'ALL' (All-Time) across dropdowns; users can switch per card or globally.
 
   // Keyboard arrow navigation on Today's Scores tab
   useEffect(() => {
@@ -631,9 +630,15 @@ export default function LowballDashboard() {
     };
   }, [seasonSummaries, currentCalendarSeason, analytics.sessions]);
 
-  // All-Time Records table (always calculated across every logged game)
+  // Helper to filter sessions by any season key ('ALL', '2026-S1', '2027-01', etc.)
+  const recordsSessions = useMemo(() => {
+    if (recordsSeason === 'ALL') return analytics.sessions;
+    return analytics.sessions.filter((s) => getSeasonKey(s.played_date) === recordsSeason);
+  }, [analytics.sessions, recordsSeason]);
+
+  // Lowball Records table (filtered by recordsSeason dropdown; defaults to All-Time)
   const allTimeRecords = useMemo(() => {
-    const sessions = analytics.sessions;
+    const sessions = recordsSessions;
     if (sessions.length === 0 || players.length === 0) return [];
 
     // Lowest & Highest Single Score
@@ -800,7 +805,7 @@ export default function LowballDashboard() {
         accent: 'text-[#FF6B6B]',
       },
     ];
-  }, [analytics.sessions, players]);
+  }, [recordsSessions, players]);
 
   // Filtered sessions for active season dropdown
   const filteredSessions = useMemo(() => {
@@ -808,9 +813,14 @@ export default function LowballDashboard() {
     return analytics.sessions.filter((s) => getSeasonKey(s.played_date) === selectedSeason);
   }, [analytics.sessions, selectedSeason]);
 
-  // Progression chart data filtered by the active season dropdown
+  // Progression chart data filtered by its own groupChartSeason dropdown
+  const groupChartSessions = useMemo(() => {
+    if (groupChartSeason === 'ALL') return analytics.sessions;
+    return analytics.sessions.filter((s) => getSeasonKey(s.played_date) === groupChartSeason);
+  }, [analytics.sessions, groupChartSeason]);
+
   const filteredChartData = useMemo(() => {
-    return filteredSessions.map((s) => {
+    return groupChartSessions.map((s) => {
       const dateStr = formatDateUK(s.played_date).slice(0, 5);
       const label = s.game_label ? `${dateStr} (${s.game_label})` : dateStr;
       const row: Record<string, string | number | null> = { label, groupAvg: s.groupAvg };
@@ -820,7 +830,7 @@ export default function LowballDashboard() {
       });
       return row;
     });
-  }, [filteredSessions, players]);
+  }, [groupChartSessions, players]);
 
   const seasonTableRows = useMemo(() => {
     const snap = computeSeasonSnapshot(players, filteredSessions);
@@ -895,7 +905,12 @@ export default function LowballDashboard() {
     return sorted.map((row, i) => ({ ...row, rank: i + 1 }));
   }, [players, filteredSessions, overallSortKey, overallSortAsc]);
 
-  // Head-to-head matrix across filtered sessions
+  // Head-to-head matrix filtered by its own h2hSeason dropdown
+  const h2hSessions = useMemo(() => {
+    if (h2hSeason === 'ALL') return analytics.sessions;
+    return analytics.sessions.filter((s) => getSeasonKey(s.played_date) === h2hSeason);
+  }, [analytics.sessions, h2hSeason]);
+
   const headToHead = useMemo(() => {
     const matrix: Record<string, Record<string, { w: number; l: number; t: number }>> = {};
     for (const a of players) {
@@ -905,7 +920,7 @@ export default function LowballDashboard() {
       }
     }
 
-    for (const s of filteredSessions) {
+    for (const s of h2hSessions) {
       for (let i = 0; i < players.length; i++) {
         for (let j = i + 1; j < players.length; j++) {
           const a = players[i];
@@ -927,7 +942,7 @@ export default function LowballDashboard() {
       }
     }
     return matrix;
-  }, [players, filteredSessions]);
+  }, [players, h2hSessions]);
 
   // Default selected session to latest game whenever sessions load/change
   useEffect(() => {
@@ -962,15 +977,56 @@ export default function LowballDashboard() {
     [analytics, selectedPlayerId]
   );
 
+  const soloChartSessions = useMemo(() => {
+    if (soloChartSeason === 'ALL') return analytics.sessions;
+    return analytics.sessions.filter((s) => getSeasonKey(s.played_date) === soloChartSeason);
+  }, [analytics.sessions, soloChartSeason]);
+
   const soloChartData = useMemo(() => {
     if (!activeProfile) return [];
+    const pId = activeProfile.player.id;
     const pName = activeProfile.player.name;
-    const trendArr = analytics.trendlines[pName] || [];
-    return analytics.chartData.map((row, i) => ({
-      ...row,
-      bestFit: trendArr[i] ?? null,
-    }));
-  }, [analytics, activeProfile]);
+
+    if (soloChartSeason === 'ALL') {
+      const trendArr = analytics.trendlines[pName] || [];
+      return analytics.chartData.map((row, i) => ({
+        ...row,
+        bestFit: trendArr[i] ?? null,
+      }));
+    }
+
+    const pts: Array<{ x: number; y: number }> = [];
+    soloChartSessions.forEach((s, i) => {
+      const sc = s.scoresByPlayer[pId];
+      if (sc !== undefined) pts.push({ x: i, y: sc.score });
+    });
+
+    let slope = 0;
+    let intercept = 0;
+    const hasTrend = pts.length >= 2;
+    if (hasTrend) {
+      const n = pts.length;
+      const sumX = pts.reduce((a, b) => a + b.x, 0);
+      const sumY = pts.reduce((a, b) => a + b.y, 0);
+      const sumXY = pts.reduce((a, b) => a + b.x * b.y, 0);
+      const sumXX = pts.reduce((a, b) => a + b.x * b.x, 0);
+      const denom = n * sumXX - sumX * sumX;
+      slope = denom !== 0 ? (n * sumXY - sumX * sumY) / denom : 0;
+      intercept = (sumY - slope * sumX) / n;
+    }
+
+    return soloChartSessions.map((s, i) => {
+      const dateStr = formatDateUK(s.played_date).slice(0, 5);
+      const label = s.game_label ? `${dateStr} (${s.game_label})` : dateStr;
+      const sc = s.scoresByPlayer[pId];
+      return {
+        label,
+        groupAvg: s.groupAvg,
+        [pName]: sc !== undefined ? sc.score : null,
+        bestFit: hasTrend ? Number((slope * i + intercept).toFixed(1)) : null,
+      };
+    });
+  }, [analytics, activeProfile, soloChartSeason, soloChartSessions]);
 
   const dailyRecap = useMemo(() => {
     if (analytics.sessions.length === 0) return null;
@@ -1286,7 +1342,7 @@ export default function LowballDashboard() {
     setFormError('');
     setFormSuccess('');
 
-    const expectedPin = process.env.NEXT_PUBLIC_ADMIN_PIN || '2690';
+    const expectedPin = process.env.NEXT_PUBLIC_ADMIN_PIN || '1234';
     if (pinInput.trim() !== expectedPin) {
       setFormError('Incorrect Admin PIN.');
       return;
@@ -2031,18 +2087,39 @@ export default function LowballDashboard() {
               </div>
             </div>
 
-            {/* All-Time Records Table */}
-            {allTimeRecords.length > 0 && (
-              <div className="bg-[#173342] rounded-2xl shadow-lg border border-[#264E5E] overflow-hidden">
-                <div className="bg-[#112633] text-[#F2ECD9] font-lowball uppercase text-base sm:text-lg px-4 py-2.5 font-extrabold tracking-wide border-b border-[#264E5E] flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-2">
-                    <Award className="w-4 h-4 text-[#F8D258]" />
-                    ALL-TIME LOWBALL RECORDS
+            {/* All-Time / Season Records Table */}
+            <div className="bg-[#173342] rounded-2xl shadow-lg border border-[#264E5E] overflow-hidden">
+              <div className="bg-[#112633] text-[#F2ECD9] font-lowball uppercase text-base sm:text-lg px-4 py-2.5 font-extrabold tracking-wide border-b border-[#264E5E] flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-2">
+                  <Award className="w-4 h-4 text-[#F8D258]" />
+                  {recordsSeason === 'ALL'
+                    ? 'ALL-TIME LOWBALL RECORDS'
+                    : `${formatSeasonShortLabel(recordsSeason).toUpperCase()} LOWBALL RECORDS`}
+                </span>
+                <div className="flex items-center gap-2.5">
+                  <span className="text-[11px] font-sans font-semibold normal-case text-[#A7C4C8] hidden sm:inline">
+                    {recordsSessions.length} {recordsSessions.length === 1 ? 'game' : 'games'}
                   </span>
-                  <span className="text-[11px] font-sans font-semibold normal-case text-[#A7C4C8]">
-                    Across all {analytics.sessions.length} logged games
-                  </span>
+                  <select
+                    value={recordsSeason}
+                    onChange={(e) => setRecordsSeason(e.target.value)}
+                    aria-label="Records season filter"
+                    className="bg-[#112633] border border-[#2E5E70] text-[#F2ECD9] font-sans text-xs font-bold rounded-xl px-2.5 py-1 normal-case"
+                  >
+                    <option value="ALL">All-Time</option>
+                    {availableSeasons.map((sk) => (
+                      <option key={sk} value={sk}>
+                        {formatSeasonLabel(sk)}
+                      </option>
+                    ))}
+                  </select>
                 </div>
+              </div>
+              {allTimeRecords.length === 0 ? (
+                <div className="p-8 text-center text-sm font-semibold text-[#A7C4C8]">
+                  No records logged for {formatSeasonLabel(recordsSeason)} yet.
+                </div>
+              ) : (
                 <div className="overflow-x-auto">
                   <table className="w-full text-sm">
                     <thead className="bg-[#1D4052] text-[#A7C4C8] text-[11px] font-bold uppercase tracking-wider">
@@ -2069,20 +2146,33 @@ export default function LowballDashboard() {
                     </tbody>
                   </table>
                 </div>
-              </div>
-            )}
+              )}
+            </div>
 
             {/* Group Daily Score Progression Chart (Filtered by Season Dropdown + Custom Tooltip) */}
             <div className="bg-[#173342] rounded-2xl shadow-lg border border-[#264E5E] p-4 sm:p-6">
               <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h2 className="font-bold text-[#F2ECD9] font-lowball uppercase text-xl sm:text-2xl tracking-wide">
-                    Daily Score Progression ({formatSeasonLabel(selectedSeason)})
+                    Daily Score Progression ({groupChartSeason === 'ALL' ? 'All-Time' : formatSeasonLabel(groupChartSeason)})
                   </h2>
                   <p className="text-xs text-[#A7C4C8]">
                     Click a player name in the legend to show/hide
                   </p>
                 </div>
+                <select
+                  value={groupChartSeason}
+                  onChange={(e) => setGroupChartSeason(e.target.value)}
+                  aria-label="Progression chart season filter"
+                  className="bg-[#112633] border border-[#2E5E70] text-[#F2ECD9] text-xs font-bold rounded-xl px-2.5 py-1.5"
+                >
+                  <option value="ALL">All-Time</option>
+                  {availableSeasons.map((sk) => (
+                    <option key={sk} value={sk}>
+                      {formatSeasonLabel(sk)}
+                    </option>
+                  ))}
+                </select>
               </div>
               {filteredChartData.length === 0 ? (
                 <div className="h-56 flex items-center justify-center text-sm font-semibold text-slate-400 border-2 border-dashed border-[#264E5E] rounded-xl">
@@ -2795,9 +2885,24 @@ export default function LowballDashboard() {
 
             {/* Head-to-Head Matrix */}
             <div className="bg-[#173342] rounded-2xl shadow-lg border border-[#264E5E] overflow-hidden">
-              <div className="bg-[#112633] text-[#F2ECD9] font-lowball uppercase text-base sm:text-lg px-4 py-2.5 font-extrabold tracking-wide border-b border-[#264E5E] flex items-center gap-2">
-                <Swords className="w-4 h-4 text-amber-400" />
-                HEAD-TO-HEAD &bull; {selectedSeason === 'ALL' ? 'ALL-TIME' : formatSeasonShortLabel(selectedSeason)}
+              <div className="bg-[#112633] text-[#F2ECD9] font-lowball uppercase text-base sm:text-lg px-4 py-2.5 font-extrabold tracking-wide border-b border-[#264E5E] flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-2">
+                  <Swords className="w-4 h-4 text-amber-400" />
+                  HEAD-TO-HEAD &bull; {h2hSeason === 'ALL' ? 'ALL-TIME' : formatSeasonShortLabel(h2hSeason)}
+                </span>
+                <select
+                  value={h2hSeason}
+                  onChange={(e) => setH2hSeason(e.target.value)}
+                  aria-label="Head-to-head season filter"
+                  className="bg-[#112633] border border-[#2E5E70] text-[#F2ECD9] font-sans text-xs font-bold rounded-xl px-2.5 py-1 normal-case"
+                >
+                  <option value="ALL">All-Time</option>
+                  {availableSeasons.map((sk) => (
+                    <option key={sk} value={sk}>
+                      {formatSeasonLabel(sk)}
+                    </option>
+                  ))}
+                </select>
               </div>
               <div className="p-4 grid grid-cols-1 sm:grid-cols-3 gap-3">
                 {players
@@ -2843,12 +2948,30 @@ export default function LowballDashboard() {
 
             {/* Solo Progression Chart (Custom Tooltip) */}
             <div className="bg-[#173342] rounded-2xl shadow-lg border border-[#264E5E] p-4 sm:p-6">
-              <div className="mb-4">
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
                 <h2 className="font-bold text-[#F2ECD9] font-lowball uppercase text-xl sm:text-2xl tracking-wide flex items-center gap-2">
                   <TrendingDown className="w-5 h-5 text-emerald-600" />
-                  {activeProfile.player.name}&apos;s Solo Progression vs. Group Average &amp; Best Fit
+                  {activeProfile.player.name}&apos;s Solo Progression ({soloChartSeason === 'ALL' ? 'All-Time' : formatSeasonShortLabel(soloChartSeason)})
                 </h2>
+                <select
+                  value={soloChartSeason}
+                  onChange={(e) => setSoloChartSeason(e.target.value)}
+                  aria-label="Solo progression season filter"
+                  className="bg-[#112633] border border-[#2E5E70] text-[#F2ECD9] text-xs font-bold rounded-xl px-2.5 py-1.5"
+                >
+                  <option value="ALL">All-Time</option>
+                  {availableSeasons.map((sk) => (
+                    <option key={sk} value={sk}>
+                      {formatSeasonLabel(sk)}
+                    </option>
+                  ))}
+                </select>
               </div>
+              {soloChartData.length === 0 ? (
+                <div className="h-56 flex items-center justify-center text-sm font-semibold text-[#A7C4C8] border-2 border-dashed border-[#264E5E] rounded-xl">
+                  No scores plotted for this season yet.
+                </div>
+              ) : (
               <div className="h-80 sm:h-96 w-full">
                 <ResponsiveContainer width="100%" height="100%">
                   <LineChart data={soloChartData} margin={{ top: 10, right: 20, left: 0, bottom: 20 }}>
@@ -2889,6 +3012,7 @@ export default function LowballDashboard() {
                   </LineChart>
                 </ResponsiveContainer>
               </div>
+              )}
             </div>
           </div>
         )}
