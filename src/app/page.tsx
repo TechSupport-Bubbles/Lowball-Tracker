@@ -562,7 +562,16 @@ export default function LowballDashboard() {
     return Array.from(set).sort((a, b) => b.localeCompare(a));
   }, [analytics.sessions]);
 
-  // Default view stays on 'ALL' (All-Time) across dropdowns; users can switch per card or globally.
+  // Default tables and dropdowns to the current calendar season once loaded
+  useEffect(() => {
+    if (availableSeasons.includes(currentCalendarSeason)) {
+      setSelectedSeason(currentCalendarSeason);
+      setRecordsSeason(currentCalendarSeason);
+      setGroupChartSeason(currentCalendarSeason);
+      setSoloChartSeason(currentCalendarSeason);
+      setH2hSeason(currentCalendarSeason);
+    }
+  }, [availableSeasons, currentCalendarSeason]);
 
   // Keyboard arrow navigation on Today's Scores tab
   useEffect(() => {
@@ -1343,6 +1352,16 @@ export default function LowballDashboard() {
       useNewRules,
       sessionIndex: safeIdx,
       totalSessions: analytics.sessions.length,
+      seasonGameNumber: seasonSessionsIncluding.length,
+      seasonTotalGames: (() => {
+        const allInSeason = analytics.sessions.filter(
+          (s) => getSeasonKey(s.played_date) === seasonKey
+        ).length;
+        if (seasonKey === '2026-S1') return allInSeason;
+        const [y, m] = seasonKey.split('-').map(Number);
+        const daysInMonth = y && m ? new Date(y, m, 0).getDate() : 30;
+        return Math.max(daysInMonth, allInSeason);
+      })(),
       participants,
       dnpPlayers,
       firstPlace,
@@ -2399,8 +2418,8 @@ export default function LowballDashboard() {
                         )}
                       </div>
                       <div className="text-[11px] text-slate-300">
-                        {dailyRecap.seasonShortLabel} • Game {dailyRecap.sessionIndex + 1} of{' '}
-                        {dailyRecap.totalSessions}
+                        {dailyRecap.seasonShortLabel} • Game {dailyRecap.seasonGameNumber} of{' '}
+                        {dailyRecap.seasonTotalGames}
                       </div>
                       {dailyRecap.sessionIndex < dailyRecap.totalSessions - 1 && (
                         <button
@@ -2464,7 +2483,12 @@ export default function LowballDashboard() {
                               {dailyRecap.secondPlace.map((p) => p.player.name).join(' & ')}
                             </div>
                             <div className="text-xs font-bold text-[#A7C4C8]">
-                              {dailyRecap.useNewRules ? `${dailyRecap.secondPlace[0].netScore} net (${dailyRecap.secondPlace[0].score} raw)` : dailyRecap.secondPlace[0].score}
+                              {dailyRecap.secondPlace[0].score}
+                              {dailyRecap.useNewRules && dailyRecap.secondPlace[0].handicap > 0 && (
+                                <span className="block text-[10px] font-semibold opacity-80">
+                                  ({dailyRecap.secondPlace[0].netScore} net)
+                                </span>
+                              )}
                             </div>
                           </div>
                           <div
@@ -2504,7 +2528,12 @@ export default function LowballDashboard() {
                               {dailyRecap.firstPlace.map((p) => p.player.name).join(' & ')}
                             </div>
                             <div className="text-xs font-bold text-[#4ADE80]">
-                              {dailyRecap.useNewRules ? `${dailyRecap.firstPlace[0].netScore} net (${dailyRecap.firstPlace[0].score} raw)` : dailyRecap.firstPlace[0].score}
+                              {dailyRecap.firstPlace[0].score}
+                              {dailyRecap.useNewRules && dailyRecap.firstPlace[0].handicap > 0 && (
+                                <span className="block text-[10px] font-semibold text-[#A7C4C8] opacity-90">
+                                  ({dailyRecap.firstPlace[0].netScore} net)
+                                </span>
+                              )}
                             </div>
                           </div>
                           <div
@@ -2545,7 +2574,12 @@ export default function LowballDashboard() {
                               {dailyRecap.thirdPlace.map((p) => p.player.name).join(' & ')}
                             </div>
                             <div className="text-xs font-bold text-[#A7C4C8]">
-                              {dailyRecap.useNewRules ? `${dailyRecap.thirdPlace[0].netScore} net (${dailyRecap.thirdPlace[0].score} raw)` : dailyRecap.thirdPlace[0].score}
+                              {dailyRecap.thirdPlace[0].score}
+                              {dailyRecap.useNewRules && dailyRecap.thirdPlace[0].handicap > 0 && (
+                                <span className="block text-[10px] font-semibold opacity-80">
+                                  ({dailyRecap.thirdPlace[0].netScore} net)
+                                </span>
+                              )}
                             </div>
                           </div>
                           <div
@@ -2727,9 +2761,7 @@ export default function LowballDashboard() {
                         <tr>
                           <th className="px-1.5 sm:px-3 py-2.5 text-center">#</th>
                           <th className="px-1.5 sm:px-3 py-2.5 text-left">Name</th>
-                          <th className="px-1.5 sm:px-3 py-2.5 text-center">
-                            {dailyRecap.useNewRules ? 'Raw / Net' : 'Score'}
-                          </th>
+                          <th className="px-1.5 sm:px-3 py-2.5 text-center">Score</th>
                           <th className="px-1.5 sm:px-3 py-2.5 text-center">LB</th>
                           <th className="px-1.5 sm:px-3 py-2.5 text-center">League</th>
                         </tr>
@@ -2766,10 +2798,9 @@ export default function LowballDashboard() {
                               <td className="px-1.5 sm:px-3 py-2.5 text-center font-extrabold tabular-nums">
                                 <span className="inline-flex items-center gap-1.5 flex-wrap justify-center">
                                   <span>{p.score}</span>
-                                  {dailyRecap.useNewRules && (
-                                    <span className="text-[10px] font-bold bg-[#112633] border border-[#2E5E70] text-[#8FD3F4] px-1.5 py-0.5 rounded-full tabular-nums">
-                                      Net {p.netScore}
-                                      {p.handicap > 0 ? ` (-${p.handicap})` : ''}
+                                  {dailyRecap.useNewRules && p.handicap > 0 && (
+                                    <span className="text-[10px] font-semibold text-[#8FD3F4]/90 tabular-nums">
+                                      ({p.netScore} net, -{p.handicap})
                                     </span>
                                   )}
                                   {p.penalty < 0 && (
