@@ -562,14 +562,11 @@ export default function LowballDashboard() {
     return Array.from(set).sort((a, b) => b.localeCompare(a));
   }, [analytics.sessions]);
 
-  // Default tables and dropdowns to the current calendar season once loaded
+  // Default tables to the current calendar season once loaded (graphs & head-to-head stay on All-Time)
   useEffect(() => {
     if (availableSeasons.includes(currentCalendarSeason)) {
       setSelectedSeason(currentCalendarSeason);
       setRecordsSeason(currentCalendarSeason);
-      setGroupChartSeason(currentCalendarSeason);
-      setSoloChartSeason(currentCalendarSeason);
-      setH2hSeason(currentCalendarSeason);
     }
   }, [availableSeasons, currentCalendarSeason]);
 
@@ -2486,7 +2483,7 @@ export default function LowballDashboard() {
                               {dailyRecap.secondPlace[0].score}
                               {dailyRecap.useNewRules && dailyRecap.secondPlace[0].handicap > 0 && (
                                 <span className="block text-[10px] font-semibold opacity-80">
-                                  ({dailyRecap.secondPlace[0].netScore} net)
+                                  ({dailyRecap.secondPlace[0].netScore})
                                 </span>
                               )}
                             </div>
@@ -2531,7 +2528,7 @@ export default function LowballDashboard() {
                               {dailyRecap.firstPlace[0].score}
                               {dailyRecap.useNewRules && dailyRecap.firstPlace[0].handicap > 0 && (
                                 <span className="block text-[10px] font-semibold text-[#A7C4C8] opacity-90">
-                                  ({dailyRecap.firstPlace[0].netScore} net)
+                                  ({dailyRecap.firstPlace[0].netScore})
                                 </span>
                               )}
                             </div>
@@ -2577,7 +2574,7 @@ export default function LowballDashboard() {
                               {dailyRecap.thirdPlace[0].score}
                               {dailyRecap.useNewRules && dailyRecap.thirdPlace[0].handicap > 0 && (
                                 <span className="block text-[10px] font-semibold opacity-80">
-                                  ({dailyRecap.thirdPlace[0].netScore} net)
+                                  ({dailyRecap.thirdPlace[0].netScore})
                                 </span>
                               )}
                             </div>
@@ -2800,7 +2797,7 @@ export default function LowballDashboard() {
                                   <span>{p.score}</span>
                                   {dailyRecap.useNewRules && p.handicap > 0 && (
                                     <span className="text-[10px] font-semibold text-[#8FD3F4]/90 tabular-nums">
-                                      ({p.netScore} net, -{p.handicap})
+                                      ({p.netScore})
                                     </span>
                                   )}
                                   {p.penalty < 0 && (
@@ -2978,7 +2975,7 @@ export default function LowballDashboard() {
                       Rank #{activeProfile.overallRank} Avg • #{activeProfile.seasonRank} Season •{' '}
                       {currentHandicaps[activeProfile.player.id] > 0
                         ? `Handicap -${currentHandicaps[activeProfile.player.id]}`
-                        : 'Handicap 0 (Scratch)'}
+                        : 'Handicap 0'}
                     </span>
                   </div>
                 </div>
