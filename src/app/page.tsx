@@ -52,6 +52,10 @@ import {
 const ENABLE_550_PENALTY = true;
 const DANGER_ZONE_SCORE = 550;
 
+// Season 2+ (Jan 2027 onward) applies a 65% dampened handicap updated twice per month
+// (1st of the month from previous season, 16th of the month from days 1–15 of current season).
+const HANDICAP_DAMPENING = 0.65;
+
 // Season 1 runs from the very first game (including Nov 2026) through the end of Dec 2026.
 // From Jan 2027 onward, each calendar month is its own season (Season 2 = Jan 2027, Season 3 = Feb 2027, etc.).
 function getSeasonKey(dateStr: string): string {
@@ -99,6 +103,104 @@ function isLastDayOfSeason(dateStr: string): boolean {
   return d === lastDay;
 }
 
+function getPrevSeasonKey(seasonKey: string): string {
+  if (seasonKey <= '2027-01') return '2026-S1';
+  const [y, m] = seasonKey.split('-').map(Number);
+  if (!y || !m) return '2026-S1';
+  const d = new Date(y, m - 2, 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+// Compute each player's locked handicap stroke deduction for a given dateStr.
+// Season 1 is always 0. Season 2+ updates on the 1st (from prev season) and 16th (from days 1–15 of current month).
+function computeHandicapsForDate(
+  players: Player[],
+  allSessions: MatchSession[],
+  dateStr: string
+): Record<string, number> {
+  const zeroMap: Record<string, number> = {};
+  for (const p of players) zeroMap[p.id] = 0;
+
+  if (!dateStr) return zeroMap;
+  const seasonKey = getSeasonKey(dateStr);
+  if (!isNewRulesSeason(seasonKey)) return zeroMap;
+
+  const ym = dateStr.slice(0, 7);
+  const day = Number(dateStr.slice(8, 10));
+  const prevKey = getPrevSeasonKey(seasonKey);
+
+  const primaryWindow =
+    day <= 15
+      ? allSessions.filter((s) => getSeasonKey(s.played_date) === prevKey)
+      : allSessions.filter(
+          (s) => s.played_date >= `${ym}-01` && s.played_date <= `${ym}-15`
+        );
+
+  const fallbackWindow = allSessions.filter(
+    (s) => getSeasonKey(s.played_date) === prevKey
+  );
+
+  const avgByPlayer: Record<string, number | null> = {};
+  for (const p of players) {
+    let scores = primaryWindow
+      .map((s) => s.scoresByPlayer[p.id]?.score)
+      .filter((v): v is number => v !== undefined);
+    if (scores.length === 0) {
+      scores = fallbackWindow
+        .map((s) => s.scoresByPlayer[p.id]?.score)
+        .filter((v): v is number => v !== undefined);
+    }
+    avgByPlayer[p.id] =
+      scores.length > 0 ? scores.reduce((a, b) => a + b, 0) / scores.length : null;
+  }
+
+  const validAvgs = Object.values(avgByPlayer).filter((v): v is number => v !== null);
+  if (validAvgs.length === 0) return zeroMap;
+  const lowestAvg = Math.min(...validAvgs);
+
+  const result: Record<string, number> = {};
+  for (const p of players) {
+    const avg = avgByPlayer[p.id];
+    if (avg === null) {
+      result[p.id] = 0;
+    } else {
+      result[p.id] = Math.max(0, Math.round(HANDICAP_DAMPENING * (avg - lowestAvg)));
+    }
+  }
+  return result;
+}
+
+function getNextHandicapUpdate(dateStr: string): {
+  daysLeft: number;
+  targetLabel: string;
+  windowLabel: string;
+} {
+  if (!dateStr) {
+    return { daysLeft: 0, targetLabel: '-', windowLabel: 'Midseason (16th) & Monthly (1st)' };
+  }
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const current = new Date(y, m - 1, d);
+  let target: Date;
+  let windowLabel: string;
+
+  if (d < 16) {
+    target = new Date(y, m - 1, 16);
+    windowLabel = '1st half of season (days 1–15)';
+  } else {
+    target = new Date(y, m, 1);
+    windowLabel = 'Full current season';
+  }
+
+  const diffMs = target.getTime() - current.getTime();
+  const daysLeft = Math.max(0, Math.round(diffMs / (1000 * 60 * 60 * 24)));
+  const targetLabel = target.toLocaleDateString('en-GB', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  });
+  return { daysLeft, targetLabel, windowLabel };
+}
+
 function formatPointsBadge(pts: number): string {
   const abs = Math.abs(pts);
   const unit = abs === 1 ? 'pt' : 'pts';
@@ -134,21 +236,32 @@ interface SeasonAwardSummary {
 
 type OverallSortKey = 'avg' | 'best' | 'worst' | 'over550Count' | 'wins' | 'played';
 
-// Updated 550+ penalty rule:
-// If multiple players (or everyone) score >= 550, ONLY last place (highest score in that session) loses -1 pt.
+// Updated Season 2+ scoring:
+// - Points (4-2-1-0) are ranked by Net Score = max(0, rawScore - handicap).
+// - The 550+ penalty (-1 pt) stays strictly on RAW score (last place among raw scores >= 550).
 function scoreSessionPoints(
   session: MatchSession,
   playerId: string,
-  useNewRules: boolean
-): { pts: number; place: 1 | 2 | 3 | 4 | 0; penalty: number } {
+  useNewRules: boolean,
+  handicaps?: Record<string, number>
+): { pts: number; place: 1 | 2 | 3 | 4 | 0; penalty: number; netScore: number; handicap: number } {
   const entry = session.scoresByPlayer[playerId];
-  if (!entry) return { pts: 0, place: 0, penalty: 0 };
+  if (!entry) return { pts: 0, place: 0, penalty: 0, netScore: 0, handicap: 0 };
 
-  const allScores = Object.values(session.scoresByPlayer).map((e) => e.score);
-  const rankedScores = [...allScores].sort((a, b) => a - b);
-  const uniqueScores = Array.from(new Set(rankedScores));
-  const rankIdx = uniqueScores.indexOf(entry.score);
-  const maxSessionScore = Math.max(...allScores);
+  const pids = Object.keys(session.scoresByPlayer);
+  const myHandicap = useNewRules && handicaps ? handicaps[playerId] ?? 0 : 0;
+  const myNet = Math.max(0, entry.score - myHandicap);
+
+  const allNetScores = pids.map((pid) => {
+    const h = useNewRules && handicaps ? handicaps[pid] ?? 0 : 0;
+    return Math.max(0, session.scoresByPlayer[pid].score - h);
+  });
+  const rankedNet = [...allNetScores].sort((a, b) => a - b);
+  const uniqueNet = Array.from(new Set(rankedNet));
+  const rankIdx = uniqueNet.indexOf(myNet);
+
+  const allRawScores = Object.values(session.scoresByPlayer).map((e) => e.score);
+  const maxRawScore = Math.max(...allRawScores);
 
   let basePts = 0;
   let place: 1 | 2 | 3 | 4 | 0 = 0;
@@ -184,16 +297,17 @@ function scoreSessionPoints(
     ENABLE_550_PENALTY &&
     useNewRules &&
     entry.score >= DANGER_ZONE_SCORE &&
-    entry.score === maxSessionScore
+    entry.score === maxRawScore
       ? -1
       : 0;
 
-  return { pts: basePts + penalty, place, penalty };
+  return { pts: basePts + penalty, place, penalty, netScore: myNet, handicap: myHandicap };
 }
 
 function computeSeasonSnapshot(
   players: Player[],
-  sessionsUpTo: MatchSession[]
+  sessionsUpTo: MatchSession[],
+  allSessionsForHandicap?: MatchSession[]
 ): SeasonSnapshotRow[] {
   const stats = players.map((player) => {
     let pts = 0;
@@ -209,7 +323,11 @@ function computeSeasonSnapshot(
     for (const s of sessionsUpTo) {
       if (s.scoresByPlayer[player.id] === undefined) continue;
       const useNew = isNewRulesSeason(getSeasonKey(s.played_date));
-      const { pts: gained, place, penalty } = scoreSessionPoints(s, player.id, useNew);
+      const hMap =
+        useNew && allSessionsForHandicap
+          ? computeHandicapsForDate(players, allSessionsForHandicap, s.played_date)
+          : undefined;
+      const { pts: gained, place, penalty } = scoreSessionPoints(s, player.id, useNew, hMap);
 
       pts += gained;
       penalties += penalty < 0 ? Math.abs(penalty) : 0;
@@ -483,7 +601,7 @@ export default function LowballDashboard() {
 
     return availableSeasons.map((sk) => {
       const seasonSessions = bySeason[sk] || [];
-      const snap = computeSeasonSnapshot(players, seasonSessions);
+      const snap = computeSeasonSnapshot(players, seasonSessions, analytics.sessions);
       const topPts = Math.max(...snap.map((r) => r.pts), 0);
       const championIds =
         seasonSessions.length > 0 && topPts > 0
@@ -630,6 +748,16 @@ export default function LowballDashboard() {
     };
   }, [seasonSummaries, currentCalendarSeason, analytics.sessions]);
 
+  const currentHandicaps = useMemo(
+    () => computeHandicapsForDate(players, analytics.sessions, todayStr || '2027-01-01'),
+    [players, analytics.sessions, todayStr]
+  );
+
+  const nextHandicapUpdate = useMemo(
+    () => getNextHandicapUpdate(todayStr || '2027-01-01'),
+    [todayStr]
+  );
+
   // Helper to filter sessions by any season key ('ALL', '2026-S1', '2027-01', etc.)
   const recordsSessions = useMemo(() => {
     if (recordsSeason === 'ALL') return analytics.sessions;
@@ -721,7 +849,8 @@ export default function LowballDashboard() {
         if (!sc) continue;
         careerLB += sc.lowballs;
         const useNew = isNewRulesSeason(getSeasonKey(s.played_date));
-        const { place } = scoreSessionPoints(s, p.id, useNew);
+        const hMap = useNew ? computeHandicapsForDate(players, analytics.sessions, s.played_date) : undefined;
+        const { place } = scoreSessionPoints(s, p.id, useNew, hMap);
         if (place === 1) {
           wins++;
           curStreak++;
@@ -833,7 +962,7 @@ export default function LowballDashboard() {
   }, [groupChartSessions, players]);
 
   const seasonTableRows = useMemo(() => {
-    const snap = computeSeasonSnapshot(players, filteredSessions);
+    const snap = computeSeasonSnapshot(players, filteredSessions, analytics.sessions);
     return [...snap].sort((a, b) => a.rankIndex - b.rankIndex);
   }, [players, filteredSessions]);
 
@@ -863,7 +992,8 @@ export default function LowballDashboard() {
       for (const s of filteredSessions) {
         if (s.scoresByPlayer[player.id] === undefined) continue;
         const useNew = isNewRulesSeason(getSeasonKey(s.played_date));
-        if (scoreSessionPoints(s, player.id, useNew).place === 1) wins++;
+        const hMap = useNew ? computeHandicapsForDate(players, analytics.sessions, s.played_date) : undefined;
+        if (scoreSessionPoints(s, player.id, useNew, hMap).place === 1) wins++;
       }
 
       const commonLeague =
@@ -1042,23 +1172,31 @@ export default function LowballDashboard() {
       (s, idx) => idx <= safeIdx && getSeasonKey(s.played_date) === seasonKey
     );
 
+    const sessionHandicaps = useNewRules
+      ? computeHandicapsForDate(players, analytics.sessions, session.played_date)
+      : undefined;
+
     const participants = players
       .filter((p) => session.scoresByPlayer[p.id] !== undefined)
       .map((p) => {
         const sc = session.scoresByPlayer[p.id];
-        const ptInfo = scoreSessionPoints(session, p.id, useNewRules);
+        const ptInfo = scoreSessionPoints(session, p.id, useNewRules, sessionHandicaps);
         return {
           player: p,
           ...sc,
           rank: 1,
           pointsEarned: ptInfo.pts,
           penalty: ptInfo.penalty,
+          netScore: ptInfo.netScore,
+          handicap: ptInfo.handicap,
         };
       })
-      .sort((a, b) => a.score - b.score);
+      .sort((a, b) => (useNewRules ? a.netScore - b.netScore : a.score - b.score));
 
     for (let i = 0; i < participants.length; i++) {
-      if (i > 0 && participants[i].score === participants[i - 1].score) {
+      const prevVal = useNewRules ? participants[i - 1]?.netScore : participants[i - 1]?.score;
+      const curVal = useNewRules ? participants[i].netScore : participants[i].score;
+      if (i > 0 && curVal === prevVal) {
         participants[i].rank = participants[i - 1].rank;
       } else {
         participants[i].rank = i + 1;
@@ -1075,8 +1213,8 @@ export default function LowballDashboard() {
       utterGuffPlayers = participants.filter((p) => p.score === maxScore);
     }
 
-    const beforeSnapshot = computeSeasonSnapshot(players, priorSeasonSessions);
-    const afterSnapshot = computeSeasonSnapshot(players, seasonSessionsIncluding);
+    const beforeSnapshot = computeSeasonSnapshot(players, priorSeasonSessions, analytics.sessions);
+    const afterSnapshot = computeSeasonSnapshot(players, seasonSessionsIncluding, analytics.sessions);
 
     // Group & personal records broken on this day vs prior sessions
     const priorSessions = analytics.sessions.slice(0, safeIdx);
@@ -1294,21 +1432,32 @@ export default function LowballDashboard() {
     const seasonKey = getSeasonKey(latest.played_date);
     const useNew = isNewRulesSeason(seasonKey);
 
+    const latestHandicaps = useNew
+      ? computeHandicapsForDate(players, analytics.sessions, latest.played_date)
+      : undefined;
+
     const participants = players
       .filter((p) => latest.scoresByPlayer[p.id] !== undefined)
       .map((p) => {
         const sc = latest.scoresByPlayer[p.id];
-        const ptInfo = scoreSessionPoints(latest, p.id, useNew);
-        return { name: p.name, ...sc, penalty: ptInfo.penalty };
+        const ptInfo = scoreSessionPoints(latest, p.id, useNew, latestHandicaps);
+        return {
+          name: p.name,
+          ...sc,
+          penalty: ptInfo.penalty,
+          netScore: ptInfo.netScore,
+          handicap: ptInfo.handicap,
+        };
       })
-      .sort((a, b) => a.score - b.score);
+      .sort((a, b) => (useNew ? a.netScore - b.netScore : a.score - b.score));
 
     const medals = ['🥇', '🥈', '🥉', '4️⃣'];
     const dateHeading = `${formatDateUK(latest.played_date)}${latest.game_label ? ` (${latest.game_label})` : ''}`;
 
     const seasonRowsForRecap = computeSeasonSnapshot(
       players,
-      analytics.sessions.filter((s) => getSeasonKey(s.played_date) === seasonKey)
+      analytics.sessions.filter((s) => getSeasonKey(s.played_date) === seasonKey),
+      analytics.sessions
     ).sort((a, b) => a.rankIndex - b.rankIndex);
 
     const lines = [
@@ -1318,7 +1467,8 @@ export default function LowballDashboard() {
         const tier = getLeagueForScore(p.score).name;
         const lbText = p.lowballs > 0 ? ` • ${p.lowballs} LB` : '';
         const penText = p.penalty < 0 ? ' • -1 pt (550+)' : '';
-        return `${medals[i] || '•'} *${p.name}*: ${p.score} (${tier}${lbText}${penText})`;
+        const hText = useNew && p.handicap > 0 ? ` [Net ${p.netScore}, -${p.handicap}]` : '';
+        return `${medals[i] || '•'} *${p.name}*: ${p.score}${hText} (${tier}${lbText}${penText})`;
       }),
       '',
       `📊 *Group Avg:* ${latest.groupAvg !== null ? latest.groupAvg.toFixed(1) : '-'}`,
@@ -1342,7 +1492,7 @@ export default function LowballDashboard() {
     setFormError('');
     setFormSuccess('');
 
-    const expectedPin = process.env.NEXT_PUBLIC_ADMIN_PIN || '1234';
+    const expectedPin = process.env.NEXT_PUBLIC_ADMIN_PIN || '2690';
     if (pinInput.trim() !== expectedPin) {
       setFormError('Incorrect Admin PIN.');
       return;
@@ -2314,7 +2464,7 @@ export default function LowballDashboard() {
                               {dailyRecap.secondPlace.map((p) => p.player.name).join(' & ')}
                             </div>
                             <div className="text-xs font-bold text-[#A7C4C8]">
-                              {dailyRecap.secondPlace[0].score}
+                              {dailyRecap.useNewRules ? `${dailyRecap.secondPlace[0].netScore} net (${dailyRecap.secondPlace[0].score} raw)` : dailyRecap.secondPlace[0].score}
                             </div>
                           </div>
                           <div
@@ -2354,7 +2504,7 @@ export default function LowballDashboard() {
                               {dailyRecap.firstPlace.map((p) => p.player.name).join(' & ')}
                             </div>
                             <div className="text-xs font-bold text-[#4ADE80]">
-                              {dailyRecap.firstPlace[0].score}
+                              {dailyRecap.useNewRules ? `${dailyRecap.firstPlace[0].netScore} net (${dailyRecap.firstPlace[0].score} raw)` : dailyRecap.firstPlace[0].score}
                             </div>
                           </div>
                           <div
@@ -2395,7 +2545,7 @@ export default function LowballDashboard() {
                               {dailyRecap.thirdPlace.map((p) => p.player.name).join(' & ')}
                             </div>
                             <div className="text-xs font-bold text-[#A7C4C8]">
-                              {dailyRecap.thirdPlace[0].score}
+                              {dailyRecap.useNewRules ? `${dailyRecap.thirdPlace[0].netScore} net (${dailyRecap.thirdPlace[0].score} raw)` : dailyRecap.thirdPlace[0].score}
                             </div>
                           </div>
                           <div
@@ -2577,7 +2727,9 @@ export default function LowballDashboard() {
                         <tr>
                           <th className="px-1.5 sm:px-3 py-2.5 text-center">#</th>
                           <th className="px-1.5 sm:px-3 py-2.5 text-left">Name</th>
-                          <th className="px-1.5 sm:px-3 py-2.5 text-center">Score</th>
+                          <th className="px-1.5 sm:px-3 py-2.5 text-center">
+                            {dailyRecap.useNewRules ? 'Raw / Net' : 'Score'}
+                          </th>
                           <th className="px-1.5 sm:px-3 py-2.5 text-center">LB</th>
                           <th className="px-1.5 sm:px-3 py-2.5 text-center">League</th>
                         </tr>
@@ -2612,8 +2764,14 @@ export default function LowballDashboard() {
                                 </div>
                               </td>
                               <td className="px-1.5 sm:px-3 py-2.5 text-center font-extrabold tabular-nums">
-                                <span className="inline-flex items-center gap-1">
+                                <span className="inline-flex items-center gap-1.5 flex-wrap justify-center">
                                   <span>{p.score}</span>
+                                  {dailyRecap.useNewRules && (
+                                    <span className="text-[10px] font-bold bg-[#112633] border border-[#2E5E70] text-[#8FD3F4] px-1.5 py-0.5 rounded-full tabular-nums">
+                                      Net {p.netScore}
+                                      {p.handicap > 0 ? ` (-${p.handicap})` : ''}
+                                    </span>
+                                  )}
                                   {p.penalty < 0 && (
                                     <span className="text-[10px] bg-red-100 text-red-700 px-1 py-0.5 rounded font-black">
                                       {p.penalty}
@@ -2786,7 +2944,10 @@ export default function LowballDashboard() {
                       </span>
                     )}
                     <span className="text-xs font-semibold text-[#142B42]/75">
-                      Rank #{activeProfile.overallRank} Avg • #{activeProfile.seasonRank} Season
+                      Rank #{activeProfile.overallRank} Avg • #{activeProfile.seasonRank} Season •{' '}
+                      {currentHandicaps[activeProfile.player.id] > 0
+                        ? `Handicap -${currentHandicaps[activeProfile.player.id]}`
+                        : 'Handicap 0 (Scratch)'}
                     </span>
                   </div>
                 </div>
@@ -3130,8 +3291,55 @@ export default function LowballDashboard() {
                   </p>
                   <p>
                     <strong>Multiple 550+ scores:</strong> If multiple players (or everyone) hit
-                    550+, only <strong>last place</strong> loses the point.
+                    550+, only <strong>last place (raw)</strong> loses the point.
                   </p>
+                </div>
+
+                {/* Midseason 65% Handicap System & Countdown */}
+                <div className="mt-3 pt-3 border-t border-[#244A59] space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-lowball uppercase text-base font-extrabold text-[#F8D258] tracking-wide">
+                      65% Handicap System
+                    </span>
+                    <span className="text-[10px] font-bold bg-[#112633] border border-[#F8D258]/50 text-[#F8D258] px-2 py-0.5 rounded-full whitespace-nowrap">
+                      {nextHandicapUpdate.daysLeft === 0
+                        ? 'Updates today'
+                        : `Next update: ${nextHandicapUpdate.daysLeft}d (${nextHandicapUpdate.targetLabel})`}
+                    </span>
+                  </div>
+                  <p className="text-xs text-[#B6CDD1] leading-relaxed">
+                    Starting <strong>Season 2</strong>, handicaps update{' '}
+                    <strong>twice a month</strong>: on the <strong>1st</strong> (using the
+                    previous season&apos;s average) and <strong>midseason on the 16th</strong>{' '}
+                    (using days 1–15). Each player&apos;s deduction is{' '}
+                    <strong>65% of their gap</strong> to the lowest average (leader stays at{' '}
+                    <strong>0</strong>), clamped at a <strong>0 minimum</strong> net score.
+                  </p>
+                  <p className="text-[11px] text-[#A7C4C8]">
+                    Points (4-2-1-0) use <strong>Net Score</strong>. The <strong>550+ penalty</strong>,
+                    League tiers, All-Time Records, Corker, Shocker, and Wooden Spoon stay strictly
+                    on <strong>Raw Score</strong>.
+                  </p>
+                  <div className="grid grid-cols-2 gap-1.5 pt-1">
+                    {players.map((p) => {
+                      const h = currentHandicaps[p.id] || 0;
+                      return (
+                        <div
+                          key={p.id}
+                          className="flex items-center justify-between bg-[#112633] border border-[#264E5E] rounded-lg px-2.5 py-1.5 text-xs"
+                        >
+                          <span className="font-bold text-[#F2ECD9] truncate">{p.name}</span>
+                          <span
+                            className={`font-mono font-extrabold ${
+                              h > 0 ? 'text-[#8FD3F4]' : 'text-[#F8D258]'
+                            }`}
+                          >
+                            {h > 0 ? `-${h}` : '0'}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
             </div>
