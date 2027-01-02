@@ -1,0 +1,5 @@
+{
+  "crons": [
+    { "path": "/api/lowball/daily?day=today", "schedule": "30 0 * * *" }
+  ]
+}

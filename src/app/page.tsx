@@ -510,13 +510,60 @@ interface ApiDailyResponse {
 }
 
 // Known Lowball username -> league player name overrides (case-insensitive).
-// Add Jordan & Seb's exact Lowball usernames here if they differ from their first name.
 const API_USERNAME_ALIASES: Record<string, string> = {
   bubbles: 'luke',
   adam09: 'adam',
   gilo1106: 'seb',
   booginator: 'jordan',
 };
+
+const LEAGUE_TO_USERNAME: Record<string, string> = {
+  luke: 'bubbles',
+  adam: 'adam09',
+  seb: 'gilo1106',
+  jordan: 'booginator',
+};
+
+function getPlayerUsername(name: string): string {
+  return LEAGUE_TO_USERNAME[name.trim().toLowerCase()] || name.trim().toLowerCase();
+}
+
+// Helper for "Two/Three/Four peas in a pod" wording
+function getPeasLabel(count: number): string {
+  if (count === 2) return 'Two peas in a pod';
+  if (count === 3) return 'Three peas in a pod';
+  if (count === 4) return 'Four peas in a pod';
+  return `${count} peas in a pod`;
+}
+
+// Detect "Bottled It" extra-try greedy misses/downgrades
+function isBottledRound(round: ApiRound): boolean {
+  if (!round.tries || round.tries.length < 2) return false;
+  const hadCorrect = round.tries.slice(0, -1).some((t) => t.status === 'correct');
+  if (!hadCorrect) return false;
+  const bestPrior = Math.min(
+    ...round.tries
+      .slice(0, -1)
+      .filter((t) => t.status === 'correct')
+      .map((t) => t.points)
+  );
+  return round.status === 'miss' || round.points > bestPrior;
+}
+
+// Categorize a round prompt into a readable football topic
+function categorizePrompt(prompt: string): string {
+  const p = prompt.toLowerCase();
+  if (p.includes('champions league') || p.includes('ucl') || p.includes('european cup')) return 'Champions League';
+  if (p.includes('world cup')) return 'World Cup';
+  if (p.includes('euro ') || p.includes('european championship') || p.includes('euros')) return 'Euros';
+  if (p.includes('manager') || p.includes('boss') || p.includes('coach')) return 'Managers';
+  if (p.includes('transfer') || p.includes('signed') || p.includes('fee')) return 'Transfers';
+  if (p.includes('premier league') || p.includes('pl ')) return 'Premier League';
+  if (p.includes('fa cup') || p.includes('league cup') || p.includes('carabao')) return 'Domestic Cups';
+  if (p.includes('la liga') || p.includes('serie a') || p.includes('bundesliga') || p.includes('ligue 1')) return 'European Leagues';
+  if (p.includes('goal') || p.includes('scorer') || p.includes('scored') || p.includes('hat-trick')) return 'Goalscorers';
+  return 'General Football';
+}
 
 function matchApiPlayerToLeague(apiPlayer: ApiPlayerResult, leaguePlayers: Player[]): Player | null {
   const apiLower = apiPlayer.name.trim().toLowerCase();
@@ -1698,8 +1745,15 @@ export default function LowballDashboard() {
         const tier = getLeagueForScore(p.score).name;
         const lbText = p.lowballs > 0 ? ` • ${p.lowballs} LB` : '';
         const penText = p.penalty < 0 ? ' • -1 pt (550+)' : '';
-        const hText = useNew && p.handicap > 0 ? ` [Net ${p.netScore}, -${p.handicap}]` : '';
-        return `${medals[i] || '•'} *${p.name}*: ${p.score}${hText} (${tier}${lbText}${penText})`;
+        const hText = useNew && p.handicap > 0 ? ` (${p.netScore})` : '';
+        const apiPlayerMatch = todayApiStatus?.players.find(
+          (x) => matchApiPlayerToLeague(x, players)?.name === p.name
+        );
+        const waText =
+          apiPlayerMatch?.result && apiPlayerMatch.result.wrongAnswers > 0
+            ? ` • ${apiPlayerMatch.result.wrongAnswers} WA`
+            : '';
+        return `${medals[i] || '•'} *${p.name}*: ${p.score}${hText} (${tier}${lbText}${waText}${penText})`;
       }),
       '',
       `📊 *Group Avg:* ${latest.groupAvg !== null ? latest.groupAvg.toFixed(1) : '-'}`,
@@ -1967,24 +2021,6 @@ export default function LowballDashboard() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            {todayStr && (
-              <button
-                onClick={() => syncApiDayToSupabase(todayStr, false)}
-                disabled={apiSyncing}
-                aria-label="Sync today's scores from API"
-                title={
-                  lastSyncedAt
-                    ? `Sync today from Lowball API (last synced ${lastSyncedAt})`
-                    : 'Sync today from Lowball API'
-                }
-                className="bg-[#173342] hover:bg-[#1E4356] border border-[#4ADE80]/60 text-[#4ADE80] text-xs sm:text-sm font-extrabold px-2.5 sm:px-3.5 py-2 rounded-xl flex items-center gap-1.5 sm:gap-2 transition cursor-pointer disabled:opacity-50"
-              >
-                <RefreshCw className={`w-4 h-4 ${apiSyncing ? 'animate-spin' : ''}`} />
-                <span className="hidden md:inline">
-                  {apiSyncing ? 'Syncing...' : 'Sync Today'}
-                </span>
-              </button>
-            )}
             {analytics.sessions.length > 0 && (
               <button
                 onClick={handleCopyRecap}
@@ -2019,8 +2055,8 @@ export default function LowballDashboard() {
             { id: 'today', label: "Today's Scores", shortLabel: 'Today', icon: Flame },
             { id: 'overview', label: 'Leaderboard & Overview', shortLabel: 'Leaderboard', icon: Trophy },
             { id: 'profile', label: 'Solo Player Profiles', shortLabel: 'Profiles', icon: User },
+            { id: 'api', label: 'Round Breakdown', shortLabel: 'Rounds', icon: Activity },
             { id: 'log', label: 'Match Log & Rules', shortLabel: 'Match Log', icon: Calendar },
-            { id: 'api', label: 'API & Rounds', shortLabel: 'Rounds', icon: Activity },
           ].map((tab) => {
             const Icon = tab.icon;
             const isActive = activeTab === tab.id;
@@ -2623,45 +2659,6 @@ export default function LowballDashboard() {
               </div>
             ) : (
               <>
-                {/* Live API Status Strip for Today */}
-                {todayApiStatus && todayApiStatus.players.length > 0 && dailyRecap.session.played_date === todayStr && (
-                  <div className="bg-[#173342] rounded-2xl shadow border border-[#264E5E] px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-[11px] font-bold uppercase text-[#8FB0BA]">
-                        Live Today:
-                      </span>
-                      {todayApiStatus.players.map((ap) => {
-                        const lp = matchApiPlayerToLeague(ap, players);
-                        const label = lp ? lp.name : ap.name;
-                        const done = ap.result !== null;
-                        return (
-                          <span
-                            key={ap.memberId}
-                            className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full font-bold border ${
-                              done
-                                ? 'bg-[#4ADE80]/15 border-[#4ADE80]/40 text-[#4ADE80]'
-                                : 'bg-[#122B37] border-[#264E5E] text-[#A7C4C8]'
-                            }`}
-                          >
-                            <span
-                              className={`w-1.5 h-1.5 rounded-full ${
-                                done ? 'bg-[#4ADE80]' : 'bg-[#6F93A1]'
-                              }`}
-                            />
-                            {label}
-                            {done && ap.result ? `: ${ap.result.score}` : ' (pending)'}
-                          </span>
-                        );
-                      })}
-                    </div>
-                    {lastSyncedAt && (
-                      <span className="text-[10px] text-[#8FB0BA]">
-                        Auto-synced {lastSyncedAt}
-                      </span>
-                    )}
-                  </div>
-                )}
-
                 {/* Date Stepper + Animated Podium Card (Swipe & Arrow Key Enabled) */}
                 <div
                   className="bg-[#173342] rounded-2xl shadow-lg border border-[#264E5E] overflow-hidden"
@@ -3011,8 +3008,15 @@ export default function LowballDashboard() {
 
                 {/* Daily Scores Breakdown */}
                 <div className="bg-[#173342] rounded-2xl shadow-lg border border-[#264E5E] overflow-hidden">
-                  <div className="bg-[#112633] text-[#F2ECD9] px-4 py-3 border-b border-[#264E5E] flex items-center justify-between gap-2">
-                    <span className="font-bold text-sm tracking-wide">DAILY BREAKDOWN</span>
+                  <div className="bg-[#112633] text-[#F2ECD9] px-4 py-3 border-b border-[#264E5E] flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5 flex-wrap">
+                      <span className="font-bold text-sm tracking-wide">DAILY BREAKDOWN</span>
+                      {lastSyncedAt && (
+                        <span className="text-[11px] font-medium text-[#8FB0BA]">
+                          Updated {lastSyncedAt}
+                        </span>
+                      )}
+                    </div>
                     <div className="flex items-center gap-2">
                       <span className="text-xs bg-[#1E4356] border border-[#2C5A6E] px-2.5 py-1 rounded-full font-semibold text-[#F2ECD9]">
                         Group Avg: {dailyRecap.session.groupAvg !== null ? dailyRecap.session.groupAvg.toFixed(1) : '-'}
@@ -3033,6 +3037,7 @@ export default function LowballDashboard() {
                           <th className="px-1.5 sm:px-3 py-2.5 text-left">Name</th>
                           <th className="px-1.5 sm:px-3 py-2.5 text-center">Score</th>
                           <th className="px-1.5 sm:px-3 py-2.5 text-center">LB</th>
+                          <th className="px-1.5 sm:px-3 py-2.5 text-center">WA</th>
                           <th className="px-1.5 sm:px-3 py-2.5 text-center">League</th>
                         </tr>
                       </thead>
@@ -3083,6 +3088,23 @@ export default function LowballDashboard() {
                               <td className="px-1.5 sm:px-3 py-2.5 text-center font-semibold tabular-nums">
                                 {p.lowballs}
                               </td>
+                              <td className="px-1.5 sm:px-3 py-2.5 text-center font-semibold text-[#FF8A8A] tabular-nums">
+                                {(() => {
+                                  const srcApi =
+                                    dailyRecap.session.played_date === todayStr
+                                      ? todayApiStatus
+                                      : apiData?.day === dailyRecap.session.played_date
+                                      ? apiData
+                                      : null;
+                                  const ap = srcApi?.players.find(
+                                    (x) => matchApiPlayerToLeague(x, players)?.id === p.player.id
+                                  );
+                                  if (ap?.result && typeof ap.result.wrongAnswers === 'number') {
+                                    return ap.result.wrongAnswers;
+                                  }
+                                  return (p as unknown as { wrong_answers?: number }).wrong_answers ?? '-';
+                                })()}
+                              </td>
                               <td className="px-1.5 sm:px-3 py-2.5 text-center whitespace-nowrap">
                                 <span
                                   className={`px-2 sm:px-2.5 py-0.5 sm:py-1 rounded-full text-[10px] sm:text-xs font-bold ${tier.bgClass} ${tier.textClass}`}
@@ -3093,6 +3115,29 @@ export default function LowballDashboard() {
                             </tr>
                           );
                         })}
+                        {dailyRecap.dnpPlayers.map((p) => (
+                          <tr key={p.id} className="opacity-65 bg-[#122B37]/40">
+                            <td className="px-1.5 sm:px-3 py-2.5 text-center font-bold text-[#6F93A1]">—</td>
+                            <td className="px-1.5 sm:px-3 py-2.5 font-bold">
+                              <div className="flex items-center gap-1.5 sm:gap-2.5">
+                                <img
+                                  src={getPlayerAvatar(p.name)}
+                                  alt={p.name}
+                                  className="w-7 h-7 sm:w-8 sm:h-8 rounded-full object-cover object-top border border-[#264E5E] bg-slate-100 grayscale"
+                                />
+                                <span className="text-[#A7C4C8]">{p.name}</span>
+                              </div>
+                            </td>
+                            <td className="px-1.5 sm:px-3 py-2.5 text-center">
+                              <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-[#122B37] border border-[#264E5E] text-[#8FB0BA]">
+                                {dailyRecap.session.played_date === todayStr ? 'Pending' : 'DNP'}
+                              </span>
+                            </td>
+                            <td className="px-1.5 sm:px-3 py-2.5 text-center text-[#6F93A1]">-</td>
+                            <td className="px-1.5 sm:px-3 py-2.5 text-center text-[#6F93A1]">-</td>
+                            <td className="px-1.5 sm:px-3 py-2.5 text-center text-[#6F93A1]">-</td>
+                          </tr>
+                        ))}
                       </tbody>
                     </table>
                   </div>
@@ -3231,6 +3276,9 @@ export default function LowballDashboard() {
                   <h2 className="font-lowball uppercase italic text-3xl sm:text-4xl font-black text-[#142B42] leading-none">
                     {activeProfile.player.name}
                   </h2>
+                  <div className="text-xs font-mono font-semibold text-[#142B42]/60 mt-0.5">
+                    @{getPlayerUsername(activeProfile.player.name)}
+                  </div>
                   <div className="flex flex-wrap items-center gap-2 mt-1.5">
                     {activeProfile.currentLeague && (
                       <span
@@ -3653,10 +3701,10 @@ export default function LowballDashboard() {
             <div className="bg-[#173342] rounded-2xl shadow-lg border border-[#264E5E] p-4 sm:p-5 flex flex-wrap items-end justify-between gap-4">
               <div>
                 <h2 className="font-lowball uppercase text-xl sm:text-2xl font-extrabold text-[#F8D258] tracking-wide">
-                  Live Lowball API &amp; Round Breakdown
+                  Daily Round Breakdown
                 </h2>
                 <p className="text-xs text-[#A7C4C8] mt-0.5">
-                  Auto-syncs today&apos;s scores into Supabase every 15 minutes. Full 7-round comparisons unlock after the daily reveal.
+                  Full 7-round comparisons, extra-try highlights, and shared answers unlock after the daily reveal.
                 </p>
               </div>
 
@@ -3744,13 +3792,21 @@ export default function LowballDashboard() {
                         className="bg-[#173342] rounded-2xl shadow border border-[#264E5E] p-3.5 flex flex-col justify-between gap-2"
                       >
                         <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <div className="font-lowball uppercase text-xl font-extrabold text-[#F2ECD9] leading-none truncate">
-                              {matched ? matched.name : ap.name}
-                            </div>
-                            <div className="text-[10px] font-mono text-[#8FB0BA] mt-1 truncate">
-                              @{ap.name}
-                              {!matched ? ' (unmatched)' : ''}
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <img
+                              src={getPlayerAvatar(matched ? matched.name : ap.name)}
+                              alt={matched ? matched.name : ap.name}
+                              className="w-9 h-9 rounded-full object-cover object-top border bg-slate-100 shrink-0"
+                              style={{ borderColor: matched ? matched.color_hex : '#264E5E' }}
+                            />
+                            <div className="min-w-0">
+                              <div className="font-lowball uppercase text-xl font-extrabold text-[#F2ECD9] leading-none truncate">
+                                {matched ? matched.name : ap.name}
+                              </div>
+                              <div className="text-[10px] font-mono text-[#8FB0BA] mt-0.5 truncate">
+                                @{ap.name}
+                                {!matched ? ' (unmatched)' : ''}
+                              </div>
                             </div>
                           </div>
                           {ap.result ? (
@@ -3843,10 +3899,19 @@ export default function LowballDashboard() {
 
                                     const isBest = bestPts !== null && pr.points === bestPts;
                                     const isMiss = pr.status === 'miss';
+                                    const bottled = isBottledRound(pr);
+                                    const sharedCount = pr.answer
+                                      ? apiData.players.filter(
+                                          (other) =>
+                                            other.result?.rounds?.[rIdx]?.answer &&
+                                            other.result.rounds[rIdx].answer!.toLowerCase() ===
+                                              pr.answer!.toLowerCase()
+                                        ).length
+                                      : 0;
                                     return (
                                       <div
                                         key={ap.memberId}
-                                        className={`rounded-lg border px-2.5 py-1.5 text-[11px] flex flex-col gap-0.5 ${
+                                        className={`rounded-lg border px-2.5 py-1.5 text-[11px] flex flex-col gap-1 ${
                                           isMiss
                                             ? 'bg-[#FF6B6B]/10 border-[#FF6B6B]/40'
                                             : isBest
@@ -3855,11 +3920,19 @@ export default function LowballDashboard() {
                                         }`}
                                       >
                                         <div className="flex items-center justify-between gap-2">
-                                          <span className="font-bold text-[#F2ECD9] truncate">
-                                            {displayName}
-                                          </span>
+                                          <div className="flex items-center gap-1.5 min-w-0">
+                                            <img
+                                              src={getPlayerAvatar(displayName)}
+                                              alt={displayName}
+                                              className="w-5 h-5 rounded-full object-cover object-top border shrink-0 bg-slate-100"
+                                              style={{ borderColor: matched ? matched.color_hex : '#264E5E' }}
+                                            />
+                                            <span className="font-bold text-[#F2ECD9] truncate">
+                                              {displayName}
+                                            </span>
+                                          </div>
                                           <span
-                                            className={`font-mono font-extrabold ${
+                                            className={`font-mono font-extrabold shrink-0 ${
                                               isMiss
                                                 ? 'text-[#FF8A8A]'
                                                 : pr.points === 0
@@ -3879,6 +3952,20 @@ export default function LowballDashboard() {
                                             </span>
                                           )}
                                         </div>
+                                        {(bottled || sharedCount >= 2) && (
+                                          <div className="flex flex-wrap gap-1 pt-0.5">
+                                            {bottled && (
+                                              <span className="px-1.5 py-0.5 rounded bg-[#FF6B6B]/20 text-[#FF8A8A] font-bold text-[9px] uppercase">
+                                                Bottled It
+                                              </span>
+                                            )}
+                                            {sharedCount >= 2 && (
+                                              <span className="px-1.5 py-0.5 rounded bg-[#F8D258]/20 text-[#F8D258] font-bold text-[9px]">
+                                                {getPeasLabel(sharedCount)}
+                                              </span>
+                                            )}
+                                          </div>
+                                        )}
                                       </div>
                                     );
                                   })}
@@ -3906,6 +3993,19 @@ export default function LowballDashboard() {
                 })()}
               </>
             )}
+
+            {/* Backfill Note */}
+            <div className="bg-[#173342] rounded-2xl shadow border border-[#264E5E] p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div>
+                <div className="font-bold text-[#F2ECD9]">Need to check older matchdays?</div>
+                <div className="text-[#A7C4C8]">
+                  Pick any past date above (from 20/11/2026 onward) and hit <strong>Sync Day to Site</strong> to refresh scores and lowballs from official results.
+                </div>
+              </div>
+              <span className="text-[11px] font-mono text-[#8FB0BA]">
+                Auto-sync active every 15 mins
+              </span>
+            </div>
           </div>
         )}
       </main>
