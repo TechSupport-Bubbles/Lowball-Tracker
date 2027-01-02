@@ -46,6 +46,7 @@ import {
   Zap,
   AlertTriangle,
   Activity,
+  RefreshCw,
 } from 'lucide-react';
 
 // Season 2+ (Jan 2027 onward) applies the -1 pt penalty for 550+ scores
@@ -469,11 +470,79 @@ function CustomScoreTooltip({
   );
 }
 
+
+interface ApiTry {
+  status: string;
+  points: number;
+  answer: string | null;
+}
+
+interface ApiAcceptedAnswer {
+  name: string;
+  points: number;
+}
+
+interface ApiRound {
+  prompt: string;
+  points: number;
+  status: 'correct' | 'miss' | 'pass' | 'timeout' | string;
+  answer: string | null;
+  tries?: ApiTry[];
+  acceptedAnswers?: ApiAcceptedAnswer[];
+  sweep?: boolean;
+}
+
+interface ApiPlayerResult {
+  memberId: string;
+  name: string;
+  result: {
+    score: number;
+    lowballs: number;
+    wrongAnswers: number;
+    rounds?: ApiRound[];
+  } | null;
+}
+
+interface ApiDailyResponse {
+  day: string;
+  revealsAt: string;
+  players: ApiPlayerResult[];
+}
+
+// Known Lowball username -> league player name overrides (case-insensitive).
+// Add Jordan & Seb's exact Lowball usernames here if they differ from their first name.
+const API_USERNAME_ALIASES: Record<string, string> = {
+  bubbles: 'luke',
+  adam09: 'adam',
+  gilo1106: 'seb',
+  booginator: 'jordan',
+};
+
+function matchApiPlayerToLeague(apiPlayer: ApiPlayerResult, leaguePlayers: Player[]): Player | null {
+  const apiLower = apiPlayer.name.trim().toLowerCase();
+  const mappedName = API_USERNAME_ALIASES[apiLower];
+
+  if (mappedName) {
+    const byAlias = leaguePlayers.find((p) => p.name.trim().toLowerCase() === mappedName);
+    if (byAlias) return byAlias;
+  }
+
+  // Exact match
+  const exact = leaguePlayers.find((p) => p.name.trim().toLowerCase() === apiLower);
+  if (exact) return exact;
+
+  // Contains match fallback (e.g. "jordan99" -> "Jordan")
+  const partial = leaguePlayers.find((p) =>
+    apiLower.includes(p.name.trim().toLowerCase())
+  );
+  return partial ?? null;
+}
+
 export default function LowballDashboard() {
   const [players, setPlayers] = useState<Player[]>([]);
   const [entries, setEntries] = useState<ScoreEntry[]>([]);
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState<'overview' | 'today' | 'profile' | 'log'>('today');
+  const [activeTab, setActiveTab] = useState<'overview' | 'today' | 'profile' | 'log' | 'api'>('today');
   const [selectedSeason, setSelectedSeason] = useState<string>('ALL');
   const [recordsSeason, setRecordsSeason] = useState<string>('ALL');
   const [groupChartSeason, setGroupChartSeason] = useState<string>('ALL');
@@ -500,6 +569,16 @@ export default function LowballDashboard() {
   const [formSuccess, setFormSuccess] = useState('');
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
+  // Live Lowball API state
+  const [apiDay, setApiDay] = useState<string>('');
+  const [apiData, setApiData] = useState<ApiDailyResponse | null>(null);
+  const [apiLoading, setApiLoading] = useState(false);
+  const [apiSyncing, setApiSyncing] = useState(false);
+  const [apiError, setApiError] = useState('');
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [expandedRoundIdx, setExpandedRoundIdx] = useState<number | null>(null);
+  const [todayApiStatus, setTodayApiStatus] = useState<ApiDailyResponse | null>(null);
+
   // Animations & UI toggles
   const [podiumRevealed, setPodiumRevealed] = useState(false);
   const [seasonAfter, setSeasonAfter] = useState(false);
@@ -521,6 +600,141 @@ export default function LowballDashboard() {
       setToastMessage((cur) => (cur === msg ? null : cur));
     }, 3500);
   }
+
+  async function fetchApiPreview(targetDay: string) {
+    if (!targetDay) return;
+    setApiLoading(true);
+    setApiError('');
+    setExpandedRoundIdx(null);
+    try {
+      const res = await fetch(`/api/lowball/daily?day=${encodeURIComponent(targetDay)}`, {
+        cache: 'no-store',
+      });
+      const body = await res.json();
+      if (!res.ok) {
+        setApiData(null);
+        setApiError(body.error || `Request failed (${res.status}).`);
+      } else {
+        setApiData(body);
+        if (targetDay === todayStr) setTodayApiStatus(body);
+      }
+    } catch {
+      setApiData(null);
+      setApiError('Network error while contacting /api/lowball/daily.');
+    } finally {
+      setApiLoading(false);
+    }
+  }
+
+  async function syncApiDayToSupabase(targetDay: string, silent = false) {
+    if (!targetDay || players.length === 0) return;
+    setApiSyncing(true);
+    if (!silent) setApiError('');
+    try {
+      const res = await fetch(`/api/lowball/daily?day=${encodeURIComponent(targetDay)}`, {
+        cache: 'no-store',
+      });
+      const body = await res.json();
+      if (!res.ok) {
+        if (!silent) setApiError(body.error || `API sync failed (${res.status}).`);
+        return;
+      }
+
+      const data = body as ApiDailyResponse;
+      if (targetDay === todayStr) setTodayApiStatus(data);
+      if (activeTab === 'api' && apiDay === targetDay) setApiData(data);
+
+      const existingForDay = entries.filter(
+        (ex) => ex.played_date === targetDay && (ex.game_label || null) === null
+      );
+
+      let updated = 0;
+      let inserted = 0;
+      const unmatched: string[] = [];
+
+      for (const ap of data.players) {
+        if (!ap.result) continue;
+        const leaguePlayer = matchApiPlayerToLeague(ap, players);
+        if (!leaguePlayer) {
+          unmatched.push(ap.name);
+          continue;
+        }
+
+        const existing = existingForDay.find((ex) => ex.player_id === leaguePlayer.id);
+        if (existing) {
+          if (
+            existing.score !== ap.result.score ||
+            existing.lowballs !== ap.result.lowballs
+          ) {
+            const { error } = await supabase
+              .from('daily_scores')
+              .update({
+                score: ap.result.score,
+                lowballs: ap.result.lowballs,
+              })
+              .eq('id', existing.id);
+            if (!error) updated++;
+          }
+        } else {
+          const { error } = await supabase.from('daily_scores').insert({
+            played_date: targetDay,
+            game_label: null,
+            player_id: leaguePlayer.id,
+            score: ap.result.score,
+            lowballs: ap.result.lowballs,
+          });
+          if (!error) inserted++;
+        }
+      }
+
+      setLastSyncedAt(
+        new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
+      );
+
+      if (updated > 0 || inserted > 0) {
+        await fetchData();
+        if (!silent) {
+          const parts: string[] = [];
+          if (inserted > 0) parts.push(`${inserted} new`);
+          if (updated > 0) parts.push(`${updated} updated`);
+          showToast(`Synced ${formatDateUK(targetDay)}: ${parts.join(', ')}`);
+        }
+      } else if (!silent) {
+        if (unmatched.length > 0) {
+          showToast(`Already up to date (unmatched: ${unmatched.join(', ')})`);
+        } else {
+          showToast(`All scores for ${formatDateUK(targetDay)} are already up to date`);
+        }
+      }
+    } catch {
+      if (!silent) setApiError('Network error while syncing from Lowball API.');
+    } finally {
+      setApiSyncing(false);
+    }
+  }
+
+  // Auto-load API Preview when switching to the API tab
+  useEffect(() => {
+    if (activeTab === 'api' && apiDay && !apiData && !apiLoading) {
+      fetchApiPreview(apiDay);
+    }
+  }, [activeTab, apiDay]);
+
+  // Background auto-sync for today every 15 minutes while tab is open (stops once everyone has played)
+  useEffect(() => {
+    if (!todayStr || players.length === 0) return;
+    syncApiDayToSupabase(todayStr, true);
+    const interval = setInterval(() => {
+      const everyoneDone =
+        todayApiStatus &&
+        todayApiStatus.players.length >= players.length &&
+        todayApiStatus.players.every((p) => p.result !== null);
+      if (!everyoneDone) {
+        syncApiDayToSupabase(todayStr, true);
+      }
+    }, 15 * 60 * 1000);
+    return () => clearInterval(interval);
+  }, [todayStr, players.length]);
 
   async function fetchData() {
     setLoading(true);
@@ -546,6 +760,7 @@ export default function LowballDashboard() {
     const today = new Date().toISOString().split('T')[0];
     setPlayedDate(today);
     setTodayStr(today);
+    setApiDay(today);
     const ym = today.slice(0, 7);
     setCurrentCalendarSeason(ym <= '2026-12' ? '2026-S1' : ym);
     fetchData();
@@ -1752,6 +1967,24 @@ export default function LowballDashboard() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {todayStr && (
+              <button
+                onClick={() => syncApiDayToSupabase(todayStr, false)}
+                disabled={apiSyncing}
+                aria-label="Sync today's scores from API"
+                title={
+                  lastSyncedAt
+                    ? `Sync today from Lowball API (last synced ${lastSyncedAt})`
+                    : 'Sync today from Lowball API'
+                }
+                className="bg-[#173342] hover:bg-[#1E4356] border border-[#4ADE80]/60 text-[#4ADE80] text-xs sm:text-sm font-extrabold px-2.5 sm:px-3.5 py-2 rounded-xl flex items-center gap-1.5 sm:gap-2 transition cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-4 h-4 ${apiSyncing ? 'animate-spin' : ''}`} />
+                <span className="hidden md:inline">
+                  {apiSyncing ? 'Syncing...' : 'Sync Today'}
+                </span>
+              </button>
+            )}
             {analytics.sessions.length > 0 && (
               <button
                 onClick={handleCopyRecap}
@@ -1787,13 +2020,14 @@ export default function LowballDashboard() {
             { id: 'overview', label: 'Leaderboard & Overview', shortLabel: 'Leaderboard', icon: Trophy },
             { id: 'profile', label: 'Solo Player Profiles', shortLabel: 'Profiles', icon: User },
             { id: 'log', label: 'Match Log & Rules', shortLabel: 'Match Log', icon: Calendar },
+            { id: 'api', label: 'API & Rounds', shortLabel: 'Rounds', icon: Activity },
           ].map((tab) => {
             const Icon = tab.icon;
             const isActive = activeTab === tab.id;
             return (
               <button
                 key={tab.id}
-                onClick={() => setActiveTab(tab.id as 'overview' | 'today' | 'profile' | 'log')}
+                onClick={() => setActiveTab(tab.id as 'overview' | 'today' | 'profile' | 'log' | 'api')}
                 className={`px-3 sm:px-4 py-1.5 sm:py-2 text-xs sm:text-sm font-bold rounded-xl flex items-center gap-1.5 sm:gap-2 transition whitespace-nowrap cursor-pointer ${
                   isActive
                     ? 'bg-[#F8D258] text-[#112636] shadow-sm'
@@ -2389,6 +2623,45 @@ export default function LowballDashboard() {
               </div>
             ) : (
               <>
+                {/* Live API Status Strip for Today */}
+                {todayApiStatus && todayApiStatus.players.length > 0 && dailyRecap.session.played_date === todayStr && (
+                  <div className="bg-[#173342] rounded-2xl shadow border border-[#264E5E] px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[11px] font-bold uppercase text-[#8FB0BA]">
+                        Live Today:
+                      </span>
+                      {todayApiStatus.players.map((ap) => {
+                        const lp = matchApiPlayerToLeague(ap, players);
+                        const label = lp ? lp.name : ap.name;
+                        const done = ap.result !== null;
+                        return (
+                          <span
+                            key={ap.memberId}
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full font-bold border ${
+                              done
+                                ? 'bg-[#4ADE80]/15 border-[#4ADE80]/40 text-[#4ADE80]'
+                                : 'bg-[#122B37] border-[#264E5E] text-[#A7C4C8]'
+                            }`}
+                          >
+                            <span
+                              className={`w-1.5 h-1.5 rounded-full ${
+                                done ? 'bg-[#4ADE80]' : 'bg-[#6F93A1]'
+                              }`}
+                            />
+                            {label}
+                            {done && ap.result ? `: ${ap.result.score}` : ' (pending)'}
+                          </span>
+                        );
+                      })}
+                    </div>
+                    {lastSyncedAt && (
+                      <span className="text-[10px] text-[#8FB0BA]">
+                        Auto-synced {lastSyncedAt}
+                      </span>
+                    )}
+                  </div>
+                )}
+
                 {/* Date Stepper + Animated Podium Card (Swipe & Arrow Key Enabled) */}
                 <div
                   className="bg-[#173342] rounded-2xl shadow-lg border border-[#264E5E] overflow-hidden"
@@ -3371,6 +3644,268 @@ export default function LowballDashboard() {
                 </div>
               </div>
             </div>
+          </div>
+        )}
+
+        {/* ================= TAB 5: API & ROUNDS ================= */}
+        {activeTab === 'api' && (
+          <div className="space-y-6">
+            <div className="bg-[#173342] rounded-2xl shadow-lg border border-[#264E5E] p-4 sm:p-5 flex flex-wrap items-end justify-between gap-4">
+              <div>
+                <h2 className="font-lowball uppercase text-xl sm:text-2xl font-extrabold text-[#F8D258] tracking-wide">
+                  Live Lowball API &amp; Round Breakdown
+                </h2>
+                <p className="text-xs text-[#A7C4C8] mt-0.5">
+                  Auto-syncs today&apos;s scores into Supabase every 15 minutes. Full 7-round comparisons unlock after the daily reveal.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-end gap-2">
+                <div>
+                  <label className="block text-[11px] font-bold uppercase text-[#8FB0BA] mb-1">
+                    Matchday (UK)
+                  </label>
+                  <input
+                    type="date"
+                    min="2026-11-20"
+                    value={apiDay}
+                    onChange={(e) => setApiDay(e.target.value)}
+                    className="border border-[#2E5E70] bg-[#112633] text-[#F2ECD9] rounded-xl px-3 py-1.5 text-sm font-bold"
+                  />
+                </div>
+                <button
+                  type="button"
+                  disabled={apiLoading || !apiDay}
+                  onClick={() => fetchApiPreview(apiDay)}
+                  className="btn-lowball-sky text-xs sm:text-sm font-extrabold px-4 py-2 rounded-xl flex items-center gap-2 transition cursor-pointer disabled:opacity-50"
+                >
+                  <Activity className="w-4 h-4" />
+                  {apiLoading ? 'Loading...' : 'Fetch Day'}
+                </button>
+                <button
+                  type="button"
+                  disabled={apiSyncing || !apiDay}
+                  onClick={() => syncApiDayToSupabase(apiDay, false)}
+                  className="btn-lowball-mint text-xs sm:text-sm font-extrabold px-4 py-2 rounded-xl flex items-center gap-2 transition cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-4 h-4 ${apiSyncing ? 'animate-spin' : ''}`} />
+                  {apiSyncing ? 'Syncing...' : 'Sync Day to Site'}
+                </button>
+              </div>
+            </div>
+
+            {apiError && (
+              <div className="bg-[#FF6B6B]/15 border border-[#FF6B6B]/60 text-[#F2ECD9] rounded-2xl p-4 text-sm font-semibold">
+                {apiError}
+              </div>
+            )}
+
+            {apiData && (
+              <>
+                <div className="bg-[#173342] rounded-2xl shadow-lg border border-[#264E5E] px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="font-bold text-[#F2ECD9]">Day: {formatDateUK(apiData.day)}</span>
+                    <span className="text-[#A7C4C8]">•</span>
+                    <span className="text-[#A7C4C8]">
+                      Players returned: <strong className="text-[#F2ECD9]">{apiData.players.length}</strong>
+                    </span>
+                    {lastSyncedAt && (
+                      <>
+                        <span className="text-[#A7C4C8]">•</span>
+                        <span className="text-[#A7C4C8]">Last synced: {lastSyncedAt}</span>
+                      </>
+                    )}
+                  </div>
+                  <span
+                    className={`px-2.5 py-1 rounded-full text-xs font-bold ${
+                      new Date() >= new Date(apiData.revealsAt)
+                        ? 'bg-[#4ADE80]/20 text-[#4ADE80] border border-[#4ADE80]/40'
+                        : 'bg-[#F8D258]/15 text-[#F8D258] border border-[#F8D258]/40'
+                    }`}
+                  >
+                    {new Date() >= new Date(apiData.revealsAt)
+                      ? 'Rounds Revealed'
+                      : `Rounds unlock at ${new Date(apiData.revealsAt).toLocaleString('en-GB', {
+                          day: '2-digit',
+                          month: 'short',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}`}
+                  </span>
+                </div>
+
+                {/* Summary Player Cards */}
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                  {apiData.players.map((ap) => {
+                    const matched = matchApiPlayerToLeague(ap, players);
+                    return (
+                      <div
+                        key={ap.memberId}
+                        className="bg-[#173342] rounded-2xl shadow border border-[#264E5E] p-3.5 flex flex-col justify-between gap-2"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="font-lowball uppercase text-xl font-extrabold text-[#F2ECD9] leading-none truncate">
+                              {matched ? matched.name : ap.name}
+                            </div>
+                            <div className="text-[10px] font-mono text-[#8FB0BA] mt-1 truncate">
+                              @{ap.name}
+                              {!matched ? ' (unmatched)' : ''}
+                            </div>
+                          </div>
+                          {ap.result ? (
+                            <span className="font-lowball text-2xl font-black text-[#4ADE80] leading-none">
+                              {ap.result.score}
+                            </span>
+                          ) : (
+                            <span className="text-[10px] font-bold bg-[#122B37] border border-[#264E5E] text-[#A7C4C8] px-2 py-0.5 rounded-full">
+                              Pending
+                            </span>
+                          )}
+                        </div>
+                        {ap.result && (
+                          <div className="text-[11px] font-semibold text-[#A7C4C8] border-t border-[#244A59] pt-1.5 flex items-center justify-between">
+                            <span>{ap.result.lowballs} LB</span>
+                            <span>{ap.result.wrongAnswers} wrong</span>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Side-by-Side 7-Round Head-to-Head Table (when revealed) */}
+                {(() => {
+                  const firstWithRounds = apiData.players.find(
+                    (p) => p.result?.rounds && p.result.rounds.length > 0
+                  );
+                  if (!firstWithRounds || !firstWithRounds.result?.rounds) return null;
+                  const roundsCount = firstWithRounds.result.rounds.length;
+
+                  return (
+                    <div className="bg-[#173342] rounded-2xl shadow-lg border border-[#264E5E] overflow-hidden">
+                      <div className="bg-[#112633] text-[#F2ECD9] font-lowball uppercase text-base sm:text-lg px-4 py-2.5 font-extrabold tracking-wide border-b border-[#264E5E] flex items-center justify-between gap-2">
+                        <span>ROUND-BY-ROUND COMPARISON</span>
+                        <span className="text-[11px] font-sans font-semibold normal-case text-[#A7C4C8]">
+                          Tap any round to view accepted answers
+                        </span>
+                      </div>
+
+                      <div className="divide-y divide-[#244A59]">
+                        {Array.from({ length: roundsCount }).map((_, rIdx) => {
+                          const refRound = firstWithRounds.result!.rounds![rIdx];
+                          const roundScores = apiData.players
+                            .map((ap) => ap.result?.rounds?.[rIdx]?.points)
+                            .filter((v): v is number => typeof v === 'number');
+                          const bestPts =
+                            roundScores.length > 0 ? Math.min(...roundScores) : null;
+                          const isExpanded = expandedRoundIdx === rIdx;
+
+                          return (
+                            <div key={rIdx} className="bg-[#173342]">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedRoundIdx(isExpanded ? null : rIdx)
+                                }
+                                className="w-full text-left px-4 py-3 hover:bg-[#1E4356] transition cursor-pointer space-y-2"
+                              >
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="text-xs sm:text-sm font-bold text-[#F2ECD9]">
+                                    <span className="text-[#F8D258] mr-1.5">R{rIdx + 1}:</span>
+                                    {refRound.prompt}
+                                    {refRound.sweep && (
+                                      <span className="ml-2 px-1.5 py-0.5 rounded-full font-bold uppercase text-[9px] bg-[#8FD3F4]/20 text-[#8FD3F4]">
+                                        Sweep
+                                      </span>
+                                    )}
+                                  </div>
+                                  <span className="text-[10px] font-bold text-[#8FB0BA] shrink-0">
+                                    {isExpanded ? 'Hide answers' : 'Show answers'}
+                                  </span>
+                                </div>
+
+                                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                                  {apiData.players.map((ap) => {
+                                    const pr = ap.result?.rounds?.[rIdx];
+                                    const matched = matchApiPlayerToLeague(ap, players);
+                                    const displayName = matched ? matched.name : ap.name;
+                                    if (!pr) {
+                                      return (
+                                        <div
+                                          key={ap.memberId}
+                                          className="rounded-lg border border-[#244A59] bg-[#122B37] px-2.5 py-1.5 text-[11px] text-[#6F93A1]"
+                                        >
+                                          <strong className="text-[#A7C4C8]">{displayName}:</strong> —
+                                        </div>
+                                      );
+                                    }
+
+                                    const isBest = bestPts !== null && pr.points === bestPts;
+                                    const isMiss = pr.status === 'miss';
+                                    return (
+                                      <div
+                                        key={ap.memberId}
+                                        className={`rounded-lg border px-2.5 py-1.5 text-[11px] flex flex-col gap-0.5 ${
+                                          isMiss
+                                            ? 'bg-[#FF6B6B]/10 border-[#FF6B6B]/40'
+                                            : isBest
+                                            ? 'bg-[#4ADE80]/10 border-[#4ADE80]/40'
+                                            : 'bg-[#122B37] border-[#264E5E]'
+                                        }`}
+                                      >
+                                        <div className="flex items-center justify-between gap-2">
+                                          <span className="font-bold text-[#F2ECD9] truncate">
+                                            {displayName}
+                                          </span>
+                                          <span
+                                            className={`font-mono font-extrabold ${
+                                              isMiss
+                                                ? 'text-[#FF8A8A]'
+                                                : pr.points === 0
+                                                ? 'text-[#4ADE80]'
+                                                : 'text-[#F8D258]'
+                                            }`}
+                                          >
+                                            {pr.points} pts
+                                          </span>
+                                        </div>
+                                        <div className="text-[#DCE9EC] truncate">
+                                          {pr.answer ? (
+                                            pr.answer
+                                          ) : (
+                                            <span className="uppercase text-[10px] font-bold text-[#A7C4C8]">
+                                              {pr.status}
+                                            </span>
+                                          )}
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              </button>
+
+                              {isExpanded &&
+                                refRound.acceptedAnswers &&
+                                refRound.acceptedAnswers.length > 0 && (
+                                  <div className="px-4 pb-3 pt-1 bg-[#122B37] border-t border-[#244A59] text-[11px] text-[#A7C4C8] leading-relaxed">
+                                    <span className="font-bold text-[#F2ECD9] mr-1">
+                                      Accepted answers ({refRound.acceptedAnswers.length}):
+                                    </span>
+                                    {refRound.acceptedAnswers
+                                      .map((a) => `${a.name} (${a.points})`)
+                                      .join(', ')}
+                                  </div>
+                                )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
+              </>
+            )}
           </div>
         )}
       </main>
